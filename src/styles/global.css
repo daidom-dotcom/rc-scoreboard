@@ -355,6 +355,169 @@ select {
 .my-basket-image-modal { width: min(520px, calc(100vw - 24px)); }
 .my-basket-image-preview { display: block; width: min(100%, 390px); max-height: 64vh; object-fit: contain; margin: 0 auto; border-radius: 12px; }
 .my-basket-image-help { margin-top: 8px; text-align: center; font-size: 11px; }
+.my-games-page { --progress-border: rgba(200,255,25,.19); }
+.my-games-title-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+.my-games-title-row .hTitle { margin-bottom: 2px; text-align: left; }
+.my-year-art { min-width: 150px; }
+.my-progress-panel { padding: 14px 12px 10px; overflow: hidden; }
+.my-year-selector {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.my-year-selector strong { min-width: 48px; text-align: center; font-size: 15px; }
+.my-year-selector button,
+.my-month-close {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(200,255,25,.1);
+  color: var(--verde);
+  font: 900 21px/1 inherit;
+}
+.my-year-selector button:disabled { opacity: .22; }
+.my-games-loading,
+.my-games-empty { padding: 24px 10px; text-align: center; opacity: .72; }
+.monthly-progress-wrap { width: 100%; overflow: hidden; }
+.monthly-progress-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  color: #fff;
+}
+.monthly-progress-table th,
+.monthly-progress-table td {
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--progress-border);
+  text-align: center;
+  font-size: 10px;
+}
+.monthly-progress-table tr > :first-child {
+  width: 62px;
+  padding-left: 5px;
+  border-left: 0;
+  text-align: left;
+  color: rgba(255,255,255,.72);
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: .02em;
+}
+.monthly-progress-table tr > :last-child { border-right: 0; }
+.monthly-progress-table thead th { height: 29px; border-top: 0; }
+.monthly-progress-table button {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.monthly-progress-table tbody button { flex-direction: column; line-height: 1; }
+.monthly-progress-table tbody button span { font-weight: 900; }
+.monthly-progress-table tbody button small { font-size: 6px; line-height: .7; }
+.monthly-progress-table .up { color: #86ff75; }
+.monthly-progress-table .down { color: #ff766f; }
+.monthly-progress-table .same { color: rgba(255,255,255,.3); }
+.monthly-progress-table .selected { background: rgba(200,255,25,.13); color: var(--verde); }
+.monthly-progress-table thead .selected { box-shadow: inset 0 2px 0 var(--verde); }
+.my-progress-hint { margin-top: 8px; text-align: center; font-size: 9px; opacity: .55; }
+.my-month-detail { margin-top: 16px; }
+.my-month-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding: 0 4px;
+}
+.my-month-total { margin-top: 2px; font-size: 12px; opacity: .72; }
+.my-date-card {
+  margin-bottom: 8px;
+  border: 1px solid rgba(200,255,25,.3);
+  border-radius: 12px;
+  background: rgba(0,0,0,.26);
+  overflow: hidden;
+}
+.my-date-card > summary {
+  display: flex;
+  min-height: 48px;
+  padding: 0 14px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  font-weight: 900;
+}
+.my-date-card > summary::-webkit-details-marker { display: none; }
+.my-date-card > summary::after { content: '+'; color: var(--verde); font-size: 17px; }
+.my-date-card[open] > summary::after { content: '−'; }
+.my-date-card > summary span:nth-child(2) { margin-left: auto; font-size: 10px; opacity: .65; }
+.my-date-content { padding: 0 12px 12px; border-top: 1px solid rgba(200,255,25,.12); }
+.my-date-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+  margin: 10px 0;
+}
+.my-date-stats span {
+  padding: 7px 3px;
+  border-radius: 8px;
+  background: rgba(200,255,25,.07);
+  text-align: center;
+  font-size: 9px;
+}
+.my-date-stats strong { display: block; color: var(--verde); font-size: 13px; }
+.my-match-list { display: grid; gap: 8px; }
+.my-match-card { padding: 10px; border-radius: 10px; background: rgba(255,255,255,.035); }
+.my-match-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; }
+.my-result-badge { padding: 3px 7px; border-radius: 999px; font-size: 8px; text-transform: uppercase; }
+.my-result-badge.win { background: rgba(134,255,117,.14); color: #86ff75; }
+.my-result-badge.loss { background: rgba(255,118,111,.13); color: #ff8b85; }
+.my-result-badge.draw,
+.my-result-badge.pending { background: rgba(255,255,255,.08); color: rgba(255,255,255,.65); }
+.my-match-score {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr);
+  align-items: center;
+  gap: 5px;
+  margin: 9px 0 6px;
+  text-align: center;
+  font-size: 11px;
+}
+.my-match-score span { min-width: 0; overflow-wrap: anywhere; opacity: .64; }
+.my-match-score span.mine { color: var(--verde); opacity: 1; }
+.my-match-score strong { font-size: 18px; }
+.my-match-score small { opacity: .45; }
+.my-match-team { text-align: center; font-size: 9px; opacity: .66; }
+.my-match-baskets {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px 10px;
+  margin-top: 8px;
+  font-size: 9px;
+}
+.my-match-baskets strong { color: var(--verde); }
+.my-day-art { display: block; margin: 12px auto 0; }
 .cell-label { display: none; }
 .registered-date-block {
   margin-top: 10px;
@@ -1308,6 +1471,16 @@ select {
   .my-basket-art-btn { width: 100%; }
   .my-basket-summary-types { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .my-basket-summary-types span { text-align: center; padding: 6px 4px; font-size: 10px; }
+  .my-games-title-row { align-items: center; }
+  .my-games-title-row .muted { font-size: 9px; }
+  .my-year-art { min-width: 0; padding-inline: 8px; font-size: 9px; }
+  .my-progress-panel { padding-inline: 4px; }
+  .monthly-progress-table tr > :first-child { width: 46px; padding-left: 2px; font-size: 7px; }
+  .monthly-progress-table th,
+  .monthly-progress-table td { height: 31px; font-size: 8px; }
+  .monthly-progress-table thead th { height: 27px; font-size: 7px; }
+  .monthly-progress-table tbody button small { font-size: 5px; }
+  .my-date-card > summary { padding-inline: 10px; }
 }
 
 .sound-panel { max-width: 760px; }

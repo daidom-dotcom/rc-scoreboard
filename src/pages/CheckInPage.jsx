@@ -1,18 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation } from 'react-router-dom';
 import { useGame } from '../contexts/GameContext';
 import { useAuth } from '../contexts/AuthContext';
-import { fetchMatchesByDate } from '../lib/api';
 import { supabase } from '../lib/supabase';
 import { formatDateBR, todayISOInSaoPaulo } from '../utils/time';
 import { preferredDisplayName } from '../utils/names';
 
-const SUMMARY_IMAGE_WIDTH = 1080;
-const SUMMARY_IMAGE_HEIGHT = 1350;
-const SUMMARY_LIME = '#c8ff19';
+const IMAGE_WIDTH = 1080;
+const IMAGE_HEIGHT = 1350;
+const LIME = '#c8ff19';
+const MONTHS = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+const EMPTY_STATS = Object.freeze({ games: 0, minutes: 0, baskets: 0, points: 0, one: 0, two: 0, three: 0 });
 
-function normalizePlayerName(value) {
+function normalizeName(value) {
   return String(value || '').trim().toLocaleLowerCase('pt-BR');
+}
+
+function monthFromDate(dateISO) {
+  return Number(String(dateISO || '').slice(5, 7)) - 1;
+}
+
+function matchDurationMinutes(match) {
+  const seconds = Array.isArray(match?.durations)
+    ? match.durations.reduce((sum, duration) => sum + Number(duration || 0), 0)
+    : 0;
+  return Math.round(seconds / 60);
 }
 
 function loadCanvasImage(src) {
@@ -45,117 +56,116 @@ function drawRoundedCard(ctx, x, y, width, height, radius, fillStyle, strokeStyl
   }
 }
 
-function fitCanvasText(ctx, text, maxWidth, initialSize, minSize = 34) {
+function fitCanvasText(ctx, text, maxWidth, initialSize, minSize = 30) {
   let size = initialSize;
-  do {
+  while (size > minSize) {
     ctx.font = `900 ${size}px Arial, sans-serif`;
-    if (ctx.measureText(text).width <= maxWidth) return size;
+    if (ctx.measureText(text).width <= maxWidth) break;
     size -= 2;
-  } while (size > minSize);
-  ctx.font = `900 ${minSize}px Arial, sans-serif`;
-  return minSize;
+  }
+  return size;
+}
+
+function blankStats() {
+  return { ...EMPTY_STATS };
+}
+
+function addBasket(stats, points) {
+  const value = Number(points || 0);
+  if (![1, 2, 3].includes(value)) return;
+  stats.baskets += 1;
+  stats.points += value;
+  if (value === 1) stats.one += 1;
+  if (value === 2) stats.two += 1;
+  if (value === 3) stats.three += 1;
+}
+
+function trendFor(current, previous) {
+  if (current > previous) return { symbol: '▲', label: 'aumentou', className: 'up' };
+  if (current < previous) return { symbol: '▼', label: 'diminuiu', className: 'down' };
+  return { symbol: '–', label: 'sem mudança', className: 'same' };
+}
+
+function resultForMatch(match, side) {
+  const result = Array.isArray(match?.match_results) ? match.match_results[0] : match?.match_results;
+  if (!result) return { label: 'Sem resultado', className: 'pending', scoreA: '-', scoreB: '-' };
+  const scoreA = Number(result.score_a || 0);
+  const scoreB = Number(result.score_b || 0);
+  if (scoreA === scoreB) return { label: 'Empate', className: 'draw', scoreA, scoreB };
+  const winner = scoreA > scoreB ? 'A' : 'B';
+  return {
+    label: winner === side ? 'Vitória' : 'Derrota',
+    className: winner === side ? 'win' : 'loss',
+    scoreA,
+    scoreB
+  };
+}
+
+function matchLabel(match) {
+  const number = match?.match_no || '-';
+  return match?.mode === 'tournament' ? `Jogo ${number}` : `Partida ${number}`;
 }
 
 export default function CheckInPage() {
   const { showAlert } = useGame();
   const { user, profile } = useAuth();
-  const [dateISO, setDateISO] = useState(todayISOInSaoPaulo());
-  const [matches, setMatches] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const currentYear = Number(todayISOInSaoPaulo().slice(0, 4));
+  const [selectedYear, setSelectedYear] = useState(currentYear);
+  const [selectedMonth, setSelectedMonth] = useState(null);
   const [entries, setEntries] = useState([]);
-  const [onlyToday, setOnlyToday] = useState(true);
-  const [basketSummary, setBasketSummary] = useState({ one: 0, two: 0, three: 0, baskets: 0, points: 0 });
-  const [summaryImageSrc, setSummaryImageSrc] = useState('');
-  const [summaryImageOpen, setSummaryImageOpen] = useState(false);
+  const [basketEvents, setBasketEvents] = useState([]);
+  const [allMatchBaskets, setAllMatchBaskets] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [imageSrc, setImageSrc] = useState('');
+  const [imageOpen, setImageOpen] = useState(false);
   const [generatingImage, setGeneratingImage] = useState(false);
-  const summaryCanvasRef = useRef(null);
+  const canvasRef = useRef(null);
+
+  const playerName = useMemo(() => preferredDisplayName({
+    nickname: profile?.nickname,
+    full_name: profile?.full_name,
+    email: user?.email
+  }) || 'Jogador', [profile?.nickname, profile?.full_name, user?.email]);
 
   useEffect(() => {
-    if (!dateISO) return;
-    loadMatches();
-    if (user?.id) {
-      loadEntries();
-      loadBasketSummary();
-    }
-  }, [dateISO, onlyToday, user?.id, profile?.nickname, profile?.full_name, profile?.email]);
+    setSelectedMonth(null);
+    if (user?.id) loadYear();
+  }, [selectedYear, user?.id, profile?.nickname, profile?.full_name, profile?.email]);
 
-  const orderedMatches = useMemo(() => {
-    const list = [...matches];
-    list.sort((a, b) => {
-      if (a.match_no && b.match_no) return a.match_no - b.match_no;
-      const aTime = a.match_results?.[0]?.finished_at_sp || a.match_results?.[0]?.finished_at || a.created_at;
-      const bTime = b.match_results?.[0]?.finished_at_sp || b.match_results?.[0]?.finished_at || b.created_at;
-      return new Date(aTime).getTime() - new Date(bTime).getTime();
-    });
-    return list;
-  }, [matches]);
-
-  const orderMap = useMemo(() => new Map(orderedMatches.map((m, idx) => [m.id, idx + 1])), [orderedMatches]);
-
-  const orderedEntries = useMemo(() => {
-    const list = [...entries];
-    list.sort((a, b) => {
-      const aOrder = orderMap.get(a.match_id) || 9999;
-      const bOrder = orderMap.get(b.match_id) || 9999;
-      return aOrder - bOrder;
-    });
-    return list;
-  }, [entries, orderMap]);
-
-  const location = useLocation();
-  useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const qDate = params.get('date');
-    if (qDate && !onlyToday) setDateISO(qDate);
-  }, [location.search, onlyToday]);
-
-  async function loadMatches() {
+  async function loadYear() {
+    const dateFrom = `${selectedYear}-01-01`;
+    const dateTo = `${selectedYear}-12-31`;
     setLoading(true);
     try {
-      const targetDate = onlyToday ? todayISOInSaoPaulo() : dateISO;
-      const data = await fetchMatchesByDate(targetDate);
-      setMatches(data || []);
-    } catch (err) {
-      showAlert(err.message || 'Erro ao carregar partidas');
-    } finally {
-      setLoading(false);
-    }
-  }
+      const { data: entryRows, error: entryError } = await supabase
+        .from('player_entries')
+        .select('id,user_id,player_name,team_side,match_id,date_iso,matches(*,match_results(*))')
+        .eq('user_id', user.id)
+        .gte('date_iso', dateFrom)
+        .lte('date_iso', dateTo)
+        .order('date_iso', { ascending: false });
+      if (entryError) throw entryError;
 
-  async function loadEntries() {
-    if (!user?.id || !dateISO) return;
-    const targetDate = onlyToday ? todayISOInSaoPaulo() : dateISO;
-    const { data, error } = await supabase
-      .from('player_entries')
-      .select('id, team_side, match_id, matches(id, match_no, team_a_name, team_b_name, date_iso)')
-      .eq('user_id', user.id)
-      .eq('date_iso', targetDate)
-      .order('created_at', { ascending: false });
-    if (error) return;
-    setEntries(data || []);
-  }
+      const dedupedEntries = Array.from(new Map((entryRows || [])
+        .filter((entry) => entry.match_id && entry.matches)
+        .map((entry) => [entry.match_id, entry])).values());
+      const matchIds = dedupedEntries.map((entry) => entry.match_id);
+      if (!matchIds.length) {
+        setEntries([]);
+        setBasketEvents([]);
+        setAllMatchBaskets([]);
+        return;
+      }
 
-  async function loadBasketSummary() {
-    if (!user?.id || !dateISO) return;
-    const targetDate = onlyToday ? todayISOInSaoPaulo() : dateISO;
-    try {
-      const [{ data: ownEntries, error: entriesError }, { data: baskets, error: basketsError }] = await Promise.all([
-        supabase
-          .from('player_entries')
-          .select('player_name')
-          .eq('user_id', user.id)
-          .eq('date_iso', targetDate),
-        supabase
-          .from('basket_events')
-          .select('points,player_name,player_user_id')
-          .eq('date_iso', targetDate)
-      ]);
-      if (entriesError) throw entriesError;
-      if (basketsError) throw basketsError;
+      const { data: allBaskets, error: basketError } = await supabase
+        .from('basket_events')
+        .select('id,match_id,date_iso,points,player_name,player_user_id,created_at')
+        .in('match_id', matchIds);
+      if (basketError) throw basketError;
 
       const aliases = new Set();
       const addAlias = (value) => {
-        const normalized = normalizePlayerName(value);
+        const normalized = normalizeName(value);
         if (!normalized) return;
         aliases.add(normalized);
         aliases.add(normalized.split(/\s+/)[0]);
@@ -164,116 +174,202 @@ export default function CheckInPage() {
       addAlias(profile?.full_name);
       addAlias(profile?.email);
       addAlias(user.email);
-      addAlias(preferredDisplayName({ nickname: profile?.nickname, full_name: profile?.full_name, email: user.email }));
-      (ownEntries || []).forEach((entry) => addAlias(entry.player_name));
-
-      const ownBaskets = (baskets || []).filter((basket) => (
+      dedupedEntries.forEach((entry) => addAlias(entry.player_name));
+      const ownBaskets = (allBaskets || []).filter((basket) => (
         basket.player_user_id === user.id
-        || (!basket.player_user_id && aliases.has(normalizePlayerName(basket.player_name)))
+        || (!basket.player_user_id && aliases.has(normalizeName(basket.player_name)))
       ));
-      const next = ownBaskets.reduce((summary, basket) => {
-        const points = Number(basket.points || 0);
-        if (points === 1) summary.one += 1;
-        if (points === 2) summary.two += 1;
-        if (points === 3) summary.three += 1;
-        summary.baskets += 1;
-        summary.points += points;
-        return summary;
-      }, { one: 0, two: 0, three: 0, baskets: 0, points: 0 });
-      setBasketSummary(next);
+
+      setEntries(dedupedEntries);
+      setBasketEvents(ownBaskets);
+      setAllMatchBaskets(allBaskets || []);
     } catch (err) {
-      setBasketSummary({ one: 0, two: 0, three: 0, baskets: 0, points: 0 });
-      showAlert(err.message || 'Erro ao carregar suas cestas.');
+      setEntries([]);
+      setBasketEvents([]);
+      setAllMatchBaskets([]);
+      showAlert(err.message || 'Erro ao carregar suas partidas.');
+    } finally {
+      setLoading(false);
     }
   }
 
-  async function generateSummaryImage() {
-    const canvas = summaryCanvasRef.current;
-    if (!canvas) return;
+  const basketsByMatch = useMemo(() => {
+    const map = new Map();
+    basketEvents.forEach((basket) => {
+      const stats = map.get(basket.match_id) || blankStats();
+      addBasket(stats, basket.points);
+      map.set(basket.match_id, stats);
+    });
+    return map;
+  }, [basketEvents]);
+
+  const monthStats = useMemo(() => {
+    const months = Array.from({ length: 12 }, blankStats);
+    entries.forEach((entry) => {
+      const match = entry.matches;
+      const monthIndex = monthFromDate(entry.date_iso || match?.date_iso);
+      if (monthIndex < 0 || monthIndex > 11) return;
+      months[monthIndex].games += 1;
+      months[monthIndex].minutes += matchDurationMinutes(match);
+      const baskets = basketsByMatch.get(entry.match_id) || EMPTY_STATS;
+      months[monthIndex].baskets += baskets.baskets;
+      months[monthIndex].points += baskets.points;
+      months[monthIndex].one += baskets.one;
+      months[monthIndex].two += baskets.two;
+      months[monthIndex].three += baskets.three;
+    });
+    return months;
+  }, [entries, basketsByMatch]);
+
+  const yearStats = useMemo(() => monthStats.reduce((total, month) => ({
+    games: total.games + month.games,
+    minutes: total.minutes + month.minutes,
+    baskets: total.baskets + month.baskets,
+    points: total.points + month.points,
+    one: total.one + month.one,
+    two: total.two + month.two,
+    three: total.three + month.three
+  }), blankStats()), [monthStats]);
+
+  const selectedDates = useMemo(() => {
+    if (selectedMonth === null) return [];
+    const byDate = new Map();
+    entries.forEach((entry) => {
+      const dateISO = entry.date_iso || entry.matches?.date_iso;
+      if (monthFromDate(dateISO) !== selectedMonth) return;
+      if (!byDate.has(dateISO)) byDate.set(dateISO, []);
+      byDate.get(dateISO).push(entry);
+    });
+    return Array.from(byDate.entries())
+      .sort(([dateA], [dateB]) => dateB.localeCompare(dateA))
+      .map(([dateISO, dateEntries]) => ({
+        dateISO,
+        entries: dateEntries.sort((a, b) => Number(a.matches?.match_no || 0) - Number(b.matches?.match_no || 0))
+      }));
+  }, [entries, selectedMonth]);
+
+  function statsForEntries(dateEntries) {
+    return dateEntries.reduce((stats, entry) => {
+      stats.games += 1;
+      stats.minutes += matchDurationMinutes(entry.matches);
+      const baskets = basketsByMatch.get(entry.match_id) || EMPTY_STATS;
+      stats.baskets += baskets.baskets;
+      stats.points += baskets.points;
+      stats.one += baskets.one;
+      stats.two += baskets.two;
+      stats.three += baskets.three;
+      return stats;
+    }, blankStats());
+  }
+
+  const bestDay = useMemo(() => {
+    const byDate = new Map();
+    entries.forEach((entry) => {
+      const dateISO = entry.date_iso || entry.matches?.date_iso;
+      if (!byDate.has(dateISO)) byDate.set(dateISO, []);
+      byDate.get(dateISO).push(entry);
+    });
+    return Array.from(byDate.entries())
+      .map(([dateISO, dateEntries]) => ({ dateISO, ...statsForEntries(dateEntries) }))
+      .sort((a, b) => b.points - a.points || b.baskets - a.baskets)[0] || null;
+  }, [entries, basketsByMatch]);
+
+  const topScorerGames = useMemo(() => {
+    const totalsByMatch = new Map();
+    allMatchBaskets.forEach((basket) => {
+      const key = basket.player_user_id || normalizeName(basket.player_name) || 'outros';
+      if (!totalsByMatch.has(basket.match_id)) totalsByMatch.set(basket.match_id, new Map());
+      const matchTotals = totalsByMatch.get(basket.match_id);
+      matchTotals.set(key, (matchTotals.get(key) || 0) + Number(basket.points || 0));
+    });
+    return entries.reduce((count, entry) => {
+      const matchTotals = totalsByMatch.get(entry.match_id);
+      if (!matchTotals?.size) return count;
+      const ownPoints = (basketsByMatch.get(entry.match_id) || EMPTY_STATS).points;
+      const highest = Math.max(...matchTotals.values());
+      return count + (ownPoints > 0 && ownPoints === highest ? 1 : 0);
+    }, 0);
+  }, [allMatchBaskets, basketsByMatch, entries]);
+
+  async function prepareCanvas(title, subtitle) {
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    canvas.width = IMAGE_WIDTH;
+    canvas.height = IMAGE_HEIGHT;
+    const background = ctx.createLinearGradient(0, 0, IMAGE_WIDTH, IMAGE_HEIGHT);
+    background.addColorStop(0, '#020402');
+    background.addColorStop(0.55, '#10170c');
+    background.addColorStop(1, '#000000');
+    ctx.fillStyle = background;
+    ctx.fillRect(0, 0, IMAGE_WIDTH, IMAGE_HEIGHT);
+    ctx.save();
+    ctx.globalAlpha = 0.1;
+    ctx.strokeStyle = LIME;
+    ctx.lineWidth = 2;
+    for (let offset = -IMAGE_HEIGHT; offset < IMAGE_WIDTH; offset += 72) {
+      ctx.beginPath();
+      ctx.moveTo(offset, 0);
+      ctx.lineTo(offset + IMAGE_HEIGHT, IMAGE_HEIGHT);
+      ctx.stroke();
+    }
+    ctx.restore();
+    try {
+      const logo = await loadCanvasImage('/logo.png');
+      ctx.drawImage(logo, 450, 55, 180, 180);
+    } catch {
+      // The image remains usable if the logo is unavailable.
+    }
+    ctx.textAlign = 'center';
+    ctx.fillStyle = LIME;
+    ctx.font = '900 40px Arial, sans-serif';
+    ctx.fillText(title, IMAGE_WIDTH / 2, 285);
+    fitCanvasText(ctx, playerName, 900, 72);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(playerName, IMAGE_WIDTH / 2, 375);
+    ctx.fillStyle = '#aeb6a8';
+    ctx.font = '700 30px Arial, sans-serif';
+    ctx.fillText(subtitle, IMAGE_WIDTH / 2, 425);
+    return { canvas, ctx };
+  }
+
+  function drawStats(ctx, stats, topY = 485) {
+    drawRoundedCard(ctx, 80, topY, 920, 260, 38, 'rgba(0,0,0,.72)', 'rgba(200,255,25,.55)');
+    ctx.fillStyle = LIME;
+    ctx.font = '1000 136px Arial, sans-serif';
+    ctx.fillText(String(stats.points), IMAGE_WIDTH / 2, topY + 150);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 34px Arial, sans-serif';
+    ctx.fillText(`${stats.baskets} CESTAS · ${stats.points} PONTOS`, IMAGE_WIDTH / 2, topY + 210);
+    [
+      { value: stats.one, label: 'DE 1 PONTO' },
+      { value: stats.two, label: 'DE 2 PONTOS' },
+      { value: stats.three, label: 'DE 3 PONTOS' }
+    ].forEach((card, index) => {
+      const x = 80 + index * 310;
+      drawRoundedCard(ctx, x, topY + 310, 300, 205, 28, 'rgba(200,255,25,.09)', 'rgba(200,255,25,.28)');
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '1000 76px Arial, sans-serif';
+      ctx.fillText(String(card.value), x + 150, topY + 410);
+      ctx.fillStyle = LIME;
+      ctx.font = '900 23px Arial, sans-serif';
+      ctx.fillText(card.label, x + 150, topY + 460);
+    });
+  }
+
+  async function generateDayImage(dateISO, dateEntries) {
     setGeneratingImage(true);
     try {
-      const ctx = canvas.getContext('2d');
-      canvas.width = SUMMARY_IMAGE_WIDTH;
-      canvas.height = SUMMARY_IMAGE_HEIGHT;
-
-      const background = ctx.createLinearGradient(0, 0, SUMMARY_IMAGE_WIDTH, SUMMARY_IMAGE_HEIGHT);
-      background.addColorStop(0, '#030503');
-      background.addColorStop(0.55, '#10170c');
-      background.addColorStop(1, '#000000');
-      ctx.fillStyle = background;
-      ctx.fillRect(0, 0, SUMMARY_IMAGE_WIDTH, SUMMARY_IMAGE_HEIGHT);
-
-      ctx.save();
-      ctx.globalAlpha = 0.12;
-      ctx.strokeStyle = SUMMARY_LIME;
-      ctx.lineWidth = 2;
-      for (let offset = -SUMMARY_IMAGE_HEIGHT; offset < SUMMARY_IMAGE_WIDTH; offset += 70) {
-        ctx.beginPath();
-        ctx.moveTo(offset, 0);
-        ctx.lineTo(offset + SUMMARY_IMAGE_HEIGHT, SUMMARY_IMAGE_HEIGHT);
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      try {
-        const logo = await loadCanvasImage('/logo.png');
-        const logoSize = 180;
-        ctx.drawImage(logo, (SUMMARY_IMAGE_WIDTH - logoSize) / 2, 70, logoSize, logoSize);
-      } catch {
-        // The summary remains usable even if the logo asset is unavailable.
-      }
-
-      const playerName = preferredDisplayName({ nickname: profile?.nickname, full_name: profile?.full_name, email: user?.email }) || 'Jogador';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = SUMMARY_LIME;
-      ctx.font = '900 42px Arial, sans-serif';
-      ctx.fillText('MEU RACHÃO', SUMMARY_IMAGE_WIDTH / 2, 305);
-      fitCanvasText(ctx, playerName, 900, 78);
+      const stats = statsForEntries(dateEntries);
+      const { canvas, ctx } = await prepareCanvas('MEU RACHÃO', formatDateBR(dateISO));
+      drawStats(ctx, stats);
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(playerName, SUMMARY_IMAGE_WIDTH / 2, 395);
-      ctx.fillStyle = '#aeb6a8';
-      ctx.font = '700 34px Arial, sans-serif';
-      ctx.fillText(formatDateBR(onlyToday ? todayISOInSaoPaulo() : dateISO), SUMMARY_IMAGE_WIDTH / 2, 450);
-
-      drawRoundedCard(ctx, 100, 505, 880, 310, 42, 'rgba(0,0,0,0.74)', 'rgba(200,255,25,0.65)');
-      ctx.fillStyle = SUMMARY_LIME;
-      ctx.font = '1000 158px Arial, sans-serif';
-      ctx.fillText(String(basketSummary.points), SUMMARY_IMAGE_WIDTH / 2, 680);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '900 36px Arial, sans-serif';
-      ctx.fillText('PONTOS NO DIA', SUMMARY_IMAGE_WIDTH / 2, 740);
-      ctx.fillStyle = '#b7c0b1';
-      ctx.font = '700 30px Arial, sans-serif';
-      ctx.fillText(`${basketSummary.baskets} cesta${basketSummary.baskets === 1 ? '' : 's'} registrada${basketSummary.baskets === 1 ? '' : 's'}`, SUMMARY_IMAGE_WIDTH / 2, 785);
-
-      const cards = [
-        { count: basketSummary.one, points: basketSummary.one, label: '1 PONTO' },
-        { count: basketSummary.two, points: basketSummary.two * 2, label: '2 PONTOS' },
-        { count: basketSummary.three, points: basketSummary.three * 3, label: '3 PONTOS' }
-      ];
-      cards.forEach((card, index) => {
-        const x = 100 + index * 300;
-        drawRoundedCard(ctx, x, 865, 280, 260, 32, index === 1 ? 'rgba(200,255,25,0.15)' : 'rgba(255,255,255,0.055)', 'rgba(200,255,25,0.38)');
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '1000 86px Arial, sans-serif';
-        ctx.fillText(String(card.count), x + 140, 975);
-        ctx.fillStyle = SUMMARY_LIME;
-        ctx.font = '900 25px Arial, sans-serif';
-        ctx.fillText(card.label, x + 140, 1025);
-        ctx.fillStyle = '#aeb6a8';
-        ctx.font = '700 24px Arial, sans-serif';
-        ctx.fillText(`${card.points} pts`, x + 140, 1070);
-      });
-
-      ctx.fillStyle = SUMMARY_LIME;
-      ctx.font = '900 30px Arial, sans-serif';
-      ctx.fillText('RACHÃO DOS CRIAS', SUMMARY_IMAGE_WIDTH / 2, 1245);
-      ctx.fillStyle = '#7f887a';
-      ctx.font = '600 22px Arial, sans-serif';
-      ctx.fillText('PLACAR DO RACHÃO', SUMMARY_IMAGE_WIDTH / 2, 1285);
-
-      setSummaryImageSrc(canvas.toDataURL('image/png'));
-      setSummaryImageOpen(true);
+      ctx.font = '800 30px Arial, sans-serif';
+      ctx.fillText(`${stats.games} jogo${stats.games === 1 ? '' : 's'} · ${stats.minutes} minutos`, IMAGE_WIDTH / 2, 1070);
+      ctx.fillStyle = LIME;
+      ctx.font = '900 28px Arial, sans-serif';
+      ctx.fillText('RACHÃO DOS CRIAS', IMAGE_WIDTH / 2, 1250);
+      setImageSrc(canvas.toDataURL('image/png'));
+      setImageOpen(true);
     } catch (err) {
       showAlert(err.message || 'Não foi possível gerar a imagem.');
     } finally {
@@ -281,103 +377,204 @@ export default function CheckInPage() {
     }
   }
 
-  async function shareSummaryImage() {
-    if (!summaryImageSrc) return;
+  async function generateYearImage() {
+    setGeneratingImage(true);
     try {
-      const response = await fetch(summaryImageSrc);
-      const blob = await response.blob();
-      const fileName = `meu-rachao-${onlyToday ? todayISOInSaoPaulo() : dateISO}.png`;
-      const file = new File([blob], fileName, { type: 'image/png' });
-      if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
-        await navigator.share({
-          title: 'Meu Rachão',
-          text: `Minhas cestas em ${formatDateBR(onlyToday ? todayISOInSaoPaulo() : dateISO)}`,
-          files: [file]
-        });
-        return;
-      }
-      const link = document.createElement('a');
-      link.href = summaryImageSrc;
-      link.download = fileName;
-      link.click();
+      const { canvas, ctx } = await prepareCanvas(`RETROSPECTIVA ${selectedYear}`, 'Minha temporada');
+      drawStats(ctx, yearStats, 465);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '800 29px Arial, sans-serif';
+      ctx.fillText(`${yearStats.games} jogos · aproximadamente ${yearStats.minutes} minutos`, 115, 1055);
+      ctx.fillText(`Cestinha em ${topScorerGames} jogo${topScorerGames === 1 ? '' : 's'}`, 115, 1110);
+      ctx.fillStyle = LIME;
+      const bestText = bestDay
+        ? `Melhor pontuação: ${formatDateBR(bestDay.dateISO)} · ${bestDay.points} pontos`
+        : 'Melhor pontuação: —';
+      ctx.fillText(bestText, 115, 1165);
+      ctx.textAlign = 'center';
+      ctx.font = '900 28px Arial, sans-serif';
+      ctx.fillText('RACHÃO DOS CRIAS', IMAGE_WIDTH / 2, 1260);
+      setImageSrc(canvas.toDataURL('image/png'));
+      setImageOpen(true);
     } catch (err) {
-      if (err?.name === 'AbortError') return;
-      showAlert(err.message || 'Não foi possível compartilhar a imagem.');
+      showAlert(err.message || 'Não foi possível gerar a retrospectiva.');
+    } finally {
+      setGeneratingImage(false);
     }
   }
 
+  async function shareImage() {
+    if (!imageSrc) return;
+    try {
+      const response = await fetch(imageSrc);
+      const blob = await response.blob();
+      const file = new File([blob], `meu-rachao-${selectedYear}.png`, { type: 'image/png' });
+      if (navigator.share && (!navigator.canShare || navigator.canShare({ files: [file] }))) {
+        await navigator.share({ title: 'Meu Rachão', files: [file] });
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = imageSrc;
+      link.download = file.name;
+      link.click();
+    } catch (err) {
+      if (err?.name !== 'AbortError') showAlert(err.message || 'Não foi possível compartilhar a imagem.');
+    }
+  }
+
+  const metricRows = [
+    { key: 'baskets', label: 'Cestas' },
+    { key: 'points', label: 'Pontos' },
+    { key: 'one', label: '1 pt' },
+    { key: 'two', label: '2 pts' },
+    { key: 'three', label: '3 pts' },
+    { key: 'games', label: 'Jogos' },
+    { key: 'minutes', label: 'Min.' }
+  ];
+
   return (
-    <div className="container">
-      <h1 className="hTitle">Minhas Partidas</h1>
-      <div className="panel">
-        <div className="label">Olá, {preferredDisplayName({ nickname: profile?.nickname, full_name: profile?.full_name, email: user?.email }) || user?.email}.</div>
-        <div>Aqui você acompanha em quais partidas jogou no dia {formatDateBR(dateISO)}.</div>
+    <div className="container my-games-page">
+      <div className="my-games-title-row">
+        <div>
+          <h1 className="hTitle">Minhas Partidas</h1>
+          <div className="muted">Progresso de {playerName}</div>
+        </div>
+        <button className="btn-outline my-year-art" onClick={generateYearImage} disabled={loading || generatingImage || !yearStats.games}>
+          Retrospectiva {selectedYear}
+        </button>
       </div>
 
-      <div className="panel">
-        <div className="label">Filtro</div>
-        <div className="users-filters">
-          <label>
-            <input type="checkbox" checked={onlyToday} onChange={(e) => setOnlyToday(e.target.checked)} />
-            Apenas partidas do dia atual
-          </label>
+      <div className="panel my-progress-panel">
+        <div className="my-year-selector" aria-label="Selecionar ano">
+          <button type="button" onClick={() => setSelectedYear((year) => year - 1)} aria-label="Ano anterior">‹</button>
+          <strong>{selectedYear}</strong>
+          <button type="button" onClick={() => setSelectedYear((year) => year + 1)} disabled={selectedYear >= currentYear} aria-label="Próximo ano">›</button>
         </div>
-        <div>{loading ? 'Carregando...' : `${matches.length} partidas encontradas no dia.`}</div>
-      </div>
 
-      <div className="panel">
-        <div className="label">Minhas partidas do dia</div>
-        <div className="my-basket-summary">
-          <div className="my-basket-summary-head">
-            <div>
-              <div className="my-basket-summary-title">Minhas cestas em {formatDateBR(onlyToday ? todayISOInSaoPaulo() : dateISO)}</div>
-              <div className="my-basket-summary-total">{basketSummary.baskets} cestas · {basketSummary.points} pontos</div>
-            </div>
-            <button className="btn-outline my-basket-art-btn" onClick={generateSummaryImage} disabled={generatingImage}>
-              {generatingImage ? 'Gerando...' : 'Gerar imagem'}
-            </button>
-          </div>
-          <div className="my-basket-summary-types">
-            <span><strong>{basketSummary.one}</strong> de 1 ponto · {basketSummary.one} pts</span>
-            <span><strong>{basketSummary.two}</strong> de 2 pontos · {basketSummary.two * 2} pts</span>
-            <span><strong>{basketSummary.three}</strong> de 3 pontos · {basketSummary.three * 3} pts</span>
-          </div>
-        </div>
-        {entries.length === 0 ? (
-          <div>Nenhum check-in registrado.</div>
-        ) : (
-          <div className="users-table checkin-table">
-            <div className="users-row users-head">
-              <div>Partida</div>
-              <div>Time</div>
-            </div>
-            {orderedEntries.map((e) => {
-              const number = e.matches?.match_no || orderMap.get(e.match_id) || '-';
-              return (
-              <div className="users-row" key={e.id}>
-                <div>Partida - {number} | {e.matches?.team_a_name} vs {e.matches?.team_b_name}</div>
-                <div>{e.team_side === 'A' ? e.matches?.team_a_name : e.matches?.team_b_name}</div>
-              </div>
-            );
-          })}
+        {loading ? <div className="my-games-loading">Carregando seu progresso...</div> : (
+          <div className="monthly-progress-wrap">
+            <table className="monthly-progress-table">
+              <thead>
+                <tr>
+                  <th aria-label="Métrica" />
+                  {MONTHS.map((month, index) => (
+                    <th key={month} className={selectedMonth === index ? 'selected' : ''}>
+                      <button type="button" onClick={() => setSelectedMonth((current) => current === index ? null : index)}>{month}</button>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {metricRows.map((metric) => (
+                  <tr key={metric.key}>
+                    <th>{metric.label}</th>
+                    {monthStats.map((stats, index) => {
+                      const current = stats[metric.key];
+                      const previous = index === 0 ? 0 : monthStats[index - 1][metric.key];
+                      const trend = trendFor(current, previous);
+                      return (
+                        <td key={`${metric.key}-${index}`} className={selectedMonth === index ? 'selected' : ''}>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedMonth((active) => active === index ? null : index)}
+                            aria-label={`${MONTHS[index]}, ${metric.label}: ${current}, ${trend.label} em relação ao mês anterior`}
+                          >
+                            <span>{current || '–'}</span>
+                            <small className={trend.className}>{current || previous ? trend.symbol : '–'}</small>
+                          </button>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
+        <div className="my-progress-hint">Toque em um mês para ver suas partidas.</div>
       </div>
 
-      {summaryImageOpen ? (
-        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Imagem das minhas cestas">
+      {selectedMonth !== null ? (
+        <section className="my-month-detail" aria-live="polite">
+          <div className="my-month-detail-head">
+            <div>
+              <div className="label">{MONTHS[selectedMonth]} de {selectedYear}</div>
+              <div className="my-month-total">
+                {monthStats[selectedMonth].games} jogos · {monthStats[selectedMonth].points} pontos · {monthStats[selectedMonth].minutes} min
+              </div>
+            </div>
+            <button type="button" className="my-month-close" onClick={() => setSelectedMonth(null)} aria-label="Fechar mês">×</button>
+          </div>
+
+          {selectedDates.length === 0 ? <div className="panel my-games-empty">Nenhuma partida neste mês.</div> : selectedDates.map(({ dateISO, entries: dateEntries }) => {
+            const dayStats = statsForEntries(dateEntries);
+            return (
+              <details className="my-date-card" key={dateISO}>
+                <summary>
+                  <span>{formatDateBR(dateISO)}</span>
+                  <span>{dayStats.games} jogos · {dayStats.points} pts</span>
+                </summary>
+                <div className="my-date-content">
+                  <div className="my-date-stats">
+                    <span><strong>{dayStats.baskets}</strong> cestas</span>
+                    <span><strong>{dayStats.one}</strong> de 1</span>
+                    <span><strong>{dayStats.two}</strong> de 2</span>
+                    <span><strong>{dayStats.three}</strong> de 3</span>
+                    <span><strong>{dayStats.minutes}</strong> min</span>
+                  </div>
+                  <div className="my-match-list">
+                    {dateEntries.map((entry) => {
+                      const match = entry.matches;
+                      const result = resultForMatch(match, entry.team_side);
+                      const stats = basketsByMatch.get(entry.match_id) || EMPTY_STATS;
+                      const teamName = entry.team_side === 'A' ? match.team_a_name : match.team_b_name;
+                      return (
+                        <article className="my-match-card" key={entry.id}>
+                          <div className="my-match-card-head">
+                            <strong>{matchLabel(match)}</strong>
+                            <span className={`my-result-badge ${result.className}`}>{result.label}</span>
+                          </div>
+                          <div className="my-match-score">
+                            <span className={entry.team_side === 'A' ? 'mine' : ''}>{match.team_a_name} <strong>{result.scoreA}</strong></span>
+                            <small>×</small>
+                            <span className={entry.team_side === 'B' ? 'mine' : ''}><strong>{result.scoreB}</strong> {match.team_b_name}</span>
+                          </div>
+                          <div className="my-match-team">Você jogou por <strong>{teamName}</strong></div>
+                          <div className="my-match-baskets">
+                            <span>{stats.one}× 1 pt</span>
+                            <span>{stats.two}× 2 pts</span>
+                            <span>{stats.three}× 3 pts</span>
+                            <strong>{stats.points} pontos</strong>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                  <button className="btn-outline my-day-art" onClick={() => generateDayImage(dateISO, dateEntries)} disabled={generatingImage}>
+                    Gerar imagem do dia
+                  </button>
+                </div>
+              </details>
+            );
+          })}
+        </section>
+      ) : null}
+
+      {imageOpen ? (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Imagem do meu progresso">
           <div className="modal my-basket-image-modal">
-            <div className="modal-title">Minha imagem</div>
-            <img className="my-basket-image-preview" src={summaryImageSrc} alt="Resumo compartilhável das minhas cestas" />
+            <div className="modal-title">Meu progresso</div>
+            <img className="my-basket-image-preview" src={imageSrc} alt="Resumo compartilhável do meu progresso" />
             <div className="muted my-basket-image-help">No celular, use Compartilhar / salvar ou toque e segure a imagem.</div>
             <div className="actions">
-              <button className="btn-controle" onClick={shareSummaryImage}>Compartilhar / salvar</button>
-              <button className="btn-outline" onClick={() => setSummaryImageOpen(false)}>Fechar</button>
+              <button className="btn-controle" onClick={shareImage}>Compartilhar / salvar</button>
+              <button className="btn-outline" onClick={() => setImageOpen(false)}>Fechar</button>
             </div>
           </div>
         </div>
       ) : null}
-      <canvas ref={summaryCanvasRef} style={{ display: 'none' }} />
+      <canvas ref={canvasRef} style={{ display: 'none' }} />
     </div>
   );
 }
