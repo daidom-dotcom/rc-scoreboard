@@ -160,7 +160,7 @@ export default function HistoryPage() {
     }
     const [{ data: entriesData }, { data: basketsData }] = await Promise.all([
       supabase.from('player_entries').select('match_id,user_id,player_name').in('match_id', ids),
-      supabase.from('basket_events').select('match_id,player_name,points').in('match_id', ids)
+      supabase.from('basket_events').select('match_id,player_name,points,player_user_id,visitor_id').in('match_id', ids)
     ]);
     const profileIds = Array.from(new Set((entriesData || []).map((entry) => entry.user_id).filter(Boolean)));
     const { data: profiles } = profileIds.length
@@ -201,7 +201,10 @@ export default function HistoryPage() {
     const rankingMap = new Map();
     (basketsData || []).forEach((basket) => {
       const rawName = String(basket.player_name || 'Outros').trim();
-      const name = eventNameMap.get(rawName.toLowerCase()) || preferredDisplayName(rawName) || 'Outros';
+      const name = profileNameById.get(basket.player_user_id)
+        || eventNameMap.get(rawName.toLowerCase())
+        || preferredDisplayName(rawName)
+        || 'Outros';
       const current = rankingMap.get(name) || { name, one: 0, two: 0, three: 0, totalPoints: 0, totalBaskets: 0 };
       const points = Number(basket.points || 0);
       if (points === 1) current.one += 1;
@@ -344,7 +347,7 @@ export default function HistoryPage() {
     }
     const { data, error } = await supabase
       .from('basket_events')
-      .select('match_id,player_name,points')
+      .select('match_id,player_name,points,player_user_id')
       .in('match_id', ids);
     if (error) {
       setUserBasketMap(new Map());
@@ -354,7 +357,10 @@ export default function HistoryPage() {
     (data || []).forEach((e) => {
       const player = String(e.player_name || '').trim().toLowerCase();
       const allowedNames = playerNamesByMatch.get(e.match_id);
-      if (!allowedNames?.has(player)) return;
+      const belongsToUser = e.player_user_id
+        ? e.player_user_id === user.id
+        : allowedNames?.has(player);
+      if (!belongsToUser) return;
       const current = map.get(e.match_id) || { baskets1: 0, baskets2: 0, baskets3: 0 };
       if (Number(e.points) === 1) current.baskets1 += 1;
       if (Number(e.points) === 2) current.baskets2 += 1;
@@ -469,12 +475,15 @@ export default function HistoryPage() {
         .sort((a, b) => a.localeCompare(b, 'pt-BR'));
       const { data: baskets } = await supabase
         .from('basket_events')
-        .select('player_name,points')
+        .select('player_name,points,player_user_id')
         .in('match_id', matchIds);
       const ranking = new Map();
       (baskets || []).forEach((basket) => {
         const rawName = String(basket.player_name || '').trim();
-        const preferred = aliasMap.get(rawName.toLowerCase()) || preferredDisplayName(rawName) || 'Outros';
+        const preferred = namesById.get(basket.player_user_id)
+          || aliasMap.get(rawName.toLowerCase())
+          || preferredDisplayName(rawName)
+          || 'Outros';
         ranking.set(preferred, (ranking.get(preferred) || 0) + Number(basket.points || 0));
       });
       const topScorer = Array.from(ranking.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'pt-BR'))[0]?.[0] || '';

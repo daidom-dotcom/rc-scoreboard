@@ -4,6 +4,7 @@ import { useGame } from '../contexts/GameContext';
 import { useAuth } from '../contexts/AuthContext';
 import { formatDateBR } from '../utils/time';
 import { preferredDisplayName } from '../utils/names';
+import { adminDeleteBasketEvent, adminUpdateBasketEvent, deleteDayActivity, deleteMatchActivity, removeDayAttendee } from '../lib/api';
 
 function formatTimeBR(ts) {
   if (!ts) return '-';
@@ -54,12 +55,12 @@ export default function RegisteredMatchesPage() {
           .order('created_at', { ascending: true }),
         supabase
           .from('player_entries')
-          .select('id,match_id,player_name,team_side,created_at,user_id')
+          .select('id,match_id,player_name,team_side,created_at,user_id,visitor_id')
           .in('match_id', (matchesData || []).map((m) => m.id).filter(Boolean).length ? (matchesData || []).map((m) => m.id).filter(Boolean) : ['00000000-0000-0000-0000-000000000000'])
           .order('created_at', { ascending: true }),
         supabase
           .from('basket_events')
-          .select('id,match_id,team_side,player_name,points,created_at')
+          .select('id,match_id,team_side,player_name,points,created_at,player_user_id,visitor_id')
           .in('match_id', (matchesData || []).map((m) => m.id).filter(Boolean).length ? (matchesData || []).map((m) => m.id).filter(Boolean) : ['00000000-0000-0000-0000-000000000000'])
           .order('created_at', { ascending: true }),
         supabase
@@ -262,10 +263,12 @@ export default function RegisteredMatchesPage() {
     setLoading(true);
     try {
       const attendanceRow = Array.from(attendanceByDate.values()).flat().find((row) => row.id === attendanceId);
-      const { error } = attendanceRow?.source === 'guest'
-        ? await supabase.from('daily_visitors').delete().eq('id', attendanceId)
-        : await supabase.from('daily_attendance').delete().eq('id', attendanceId);
-      if (error) throw error;
+      if (!attendanceRow) throw new Error('Presença não encontrada.');
+      await removeDayAttendee({
+        dateISO: attendanceRow.date_iso,
+        attendanceId,
+        source: attendanceRow.source
+      });
       await loadAll();
     } catch (err) {
       showAlert(err.message || 'Erro ao excluir presença.');
@@ -278,11 +281,7 @@ export default function RegisteredMatchesPage() {
     if (!ok) return;
     setLoading(true);
     try {
-      await supabase.from('basket_events').delete().eq('match_id', matchId);
-      await supabase.from('player_entries').delete().eq('match_id', matchId);
-      await supabase.from('match_results').delete().eq('match_id', matchId);
-      const { error } = await supabase.from('matches').delete().eq('id', matchId);
-      if (error) throw error;
+      await deleteMatchActivity(matchId);
       await loadAll();
     } catch (err) {
       showAlert(err.message || 'Erro ao excluir partida.');
@@ -309,21 +308,7 @@ export default function RegisteredMatchesPage() {
     if (!ok) return;
     setLoading(true);
     try {
-      const target = Array.from(eventsByMatch.values()).flat().find((event) => event.id === eventId);
-      if (!target) throw new Error('Cesta não encontrada.');
-      const delta = Number(target.points || 0);
-      const scoreColumn = target.team_side === 'A' ? 'score_a' : 'score_b';
-      const matchResult = resultsByMatch.get(target.match_id);
-      if (matchResult) {
-        const currentScore = Number(matchResult[scoreColumn] || 0);
-        const { error: updateScoreError } = await supabase
-          .from('match_results')
-          .update({ [scoreColumn]: Math.max(0, currentScore - delta) })
-          .eq('match_id', target.match_id);
-        if (updateScoreError) throw updateScoreError;
-      }
-      const { error } = await supabase.from('basket_events').delete().eq('id', eventId);
-      if (error) throw error;
+      await adminDeleteBasketEvent(eventId);
       await loadAll();
     } catch (err) {
       showAlert(err.message || 'Erro ao excluir cesta.');
@@ -344,25 +329,17 @@ export default function RegisteredMatchesPage() {
     }
     setLoading(true);
     try {
-      const { error: eventError } = await supabase
-        .from('basket_events')
-        .update({ points: newPoints, player_name: newPlayer })
-        .eq('id', originalEvent.id);
-      if (eventError) throw eventError;
-
-      if (newPoints !== Number(originalEvent.points || 0)) {
-        const diff = newPoints - Number(originalEvent.points || 0);
-        const scoreColumn = originalEvent.team_side === 'A' ? 'score_a' : 'score_b';
-        const matchResult = resultsByMatch.get(match.id);
-        if (matchResult) {
-          const currentScore = Number(matchResult[scoreColumn] || 0);
-          const { error: updateScoreError } = await supabase
-            .from('match_results')
-            .update({ [scoreColumn]: Math.max(0, currentScore + diff) })
-            .eq('match_id', match.id);
-          if (updateScoreError) throw updateScoreError;
-        }
-      }
+      const attendanceIdentity = (attendanceByDate.get(match.date_iso) || []).find((row) => row.player_name === newPlayer);
+      const entryIdentity = (entriesByMatch.get(match.id) || []).find((row) => row.player_name === newPlayer);
+      await adminUpdateBasketEvent({
+        eventId: originalEvent.id,
+        points: newPoints,
+        playerName: newPlayer,
+        playerUserId: attendanceIdentity?.user_id || entryIdentity?.user_id || null,
+        visitorId: attendanceIdentity?.source === 'guest'
+          ? attendanceIdentity.id
+          : (entryIdentity?.visitor_id || null)
+      });
       setEditEvent(null);
       await loadAll();
     } catch (err) {
@@ -376,27 +353,7 @@ export default function RegisteredMatchesPage() {
     if (!ok) return;
     setLoading(true);
     try {
-      const { data: dayMatches, error: matchErr } = await supabase
-        .from('matches')
-        .select('id')
-        .eq('date_iso', dateISO);
-      if (matchErr) throw matchErr;
-      const ids = (dayMatches || []).map((m) => m.id).filter(Boolean);
-
-      if (ids.length) {
-        await supabase.from('basket_events').delete().in('match_id', ids);
-        await supabase.from('player_entries').delete().in('match_id', ids);
-        await supabase.from('match_results').delete().in('match_id', ids);
-      }
-
-      await supabase.from('daily_attendance').delete().eq('date_iso', dateISO);
-      const visitorsDelete = await supabase.from('daily_visitors').delete().eq('date_iso', dateISO);
-      if (visitorsDelete.error && !String(visitorsDelete.error.message || '').includes('daily_visitors')) {
-        throw visitorsDelete.error;
-      }
-      await supabase.from('player_entries').delete().eq('date_iso', dateISO).is('match_id', null);
-      const { error: delMatchesErr } = await supabase.from('matches').delete().eq('date_iso', dateISO);
-      if (delMatchesErr) throw delMatchesErr;
+      await deleteDayActivity(dateISO);
       await loadAll();
     } catch (err) {
       showAlert(err.message || 'Erro ao excluir atividade do dia.');

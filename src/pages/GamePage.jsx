@@ -3,12 +3,12 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useGame } from '../contexts/GameContext';
 import { supabase } from '../lib/supabase';
-import { fetchDailyAttendance, fetchLiveGame } from '../lib/api';
+import { assignPlayerToMatch, deleteLiveBasket, fetchDailyAttendance, fetchLiveGame, recordLiveBasket, rolloverLiveDay } from '../lib/api';
 import { todayISOInSaoPaulo } from '../utils/time';
 import PasswordModal from '../components/PasswordModal';
 import { preferredDisplayName } from '../utils/names';
 
-const DEPLOY_DEBUG_VERSION = 'V.1.2.71';
+const DEPLOY_DEBUG_VERSION = 'V.1.2.73';
 
 function pickLiveDebug(live) {
   if (!live) return null;
@@ -25,7 +25,10 @@ function pickLiveDebug(live) {
     score_a: live.score_a ?? null,
     score_b: live.score_b ?? null,
     updated_at: live.updated_at ?? null,
-    reset_at: live.reset_at ?? null
+    reset_at: live.reset_at ?? null,
+    revision: live.revision ?? null,
+    business_date: live.business_date ?? null,
+    started_at: live.started_at ?? null
   };
 }
 
@@ -48,6 +51,7 @@ export default function GamePage() {
     matchId,
     quickMatchNumber,
     settings,
+    settingsReady,
     formatTime,
     startQuick,
     startTournamentMatch,
@@ -57,14 +61,14 @@ export default function GamePage() {
     setTournamentSummaryTarget,
     play,
     pause,
-    addPoint,
     finishQuick,
     finishTournamentMatch,
-    saveCurrentIfNeeded,
+    advanceQuarterOrFinish,
     endLiveGame,
     dateISO,
     clearGameState,
     applyLiveSnapshot,
+    acceptLiveMutation,
     debugTrail,
     logDebug
   } = useGame();
@@ -74,12 +78,16 @@ export default function GamePage() {
   const label = mode === 'quick'
     ? `Partida ${quickMatchNumber}`
     : (quarterIndex < currentMatchQuarters ? `Quarter ${quarterIndex + 1}` : `P${overtimeCount || Math.max(1, quarterIndex - currentMatchQuarters + 1)}`);
+  const periodActionLabel = quarterIndex < currentMatchQuarters
+    ? `Finalizar Quarter ${quarterIndex + 1}`
+    : `Finalizar Prorrogação ${overtimeCount || Math.max(1, quarterIndex - currentMatchQuarters + 1)}`;
 
   const canEdit = !!user && isScoreboard;
   const [teamEntryRows, setTeamEntryRows] = useState({ A: [], B: [] });
   const [liveView, setLiveView] = useState(null);
   const [scoreboardBootstrapComplete, setScoreboardBootstrapComplete] = useState(false);
   const lastLiveAtRef = useRef(0);
+  const lastLiveRevisionRef = useRef(0);
   const lastGoodLiveRef = useRef(null);
   const initializedScoreboardRef = useRef(false);
   const quickFallbackStartedRef = useRef(false);
@@ -120,6 +128,19 @@ export default function GamePage() {
     return !!live?.match_id && live.status !== 'ended';
   }
 
+  function isNewerLivePayload(live) {
+    const revision = Number(live?.revision || 0);
+    if (revision > 0) return revision > lastLiveRevisionRef.current;
+    const timestamp = live?.updated_at ? parseTimestampMs(live.updated_at) : Date.now();
+    return timestamp > lastLiveAtRef.current;
+  }
+
+  function rememberLiveOrder(live) {
+    const revision = Number(live?.revision || 0);
+    if (revision > 0) lastLiveRevisionRef.current = revision;
+    lastLiveAtRef.current = live?.updated_at ? parseTimestampMs(live.updated_at) : Date.now();
+  }
+
   function isActiveTournamentPayload(live) {
     return isActiveLivePayload(live) && live.mode === 'tournament';
   }
@@ -137,6 +158,7 @@ export default function GamePage() {
 
   async function isLiveFromToday(live, today) {
     if (!isActiveLivePayload(live)) return false;
+    if (live.business_date) return live.business_date === today;
     const matchDate = await getLiveMatchDate(live);
     return !!matchDate && matchDate === today;
   }
@@ -149,15 +171,7 @@ export default function GamePage() {
       liveMatchNo: live.match_no || null,
       today
     });
-    await supabase
-      .from('live_game')
-      .update({
-        status: 'ended',
-        time_left: 0,
-        reset_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', 1);
+    await rolloverLiveDay(today);
     lastGoodLiveRef.current = null;
     setLiveView(null);
     lastLiveAtRef.current = Date.now();
@@ -274,6 +288,7 @@ export default function GamePage() {
 
   useEffect(() => {
     if (!isScoreboard) return;
+    if (!settingsReady) return;
     if (initializedScoreboardRef.current) return;
     initializedScoreboardRef.current = true;
     let active = true;
@@ -321,7 +336,7 @@ export default function GamePage() {
           });
           restoringLiveRef.current = true;
           quickFallbackStartedRef.current = true;
-          lastLiveAtRef.current = live.updated_at ? parseTimestampMs(live.updated_at) : Date.now();
+          rememberLiveOrder(live);
           lastGoodLiveRef.current = live;
           setLiveView(live);
           applyLiveSnapshotRef.current(live);
@@ -350,7 +365,7 @@ export default function GamePage() {
     return () => {
       active = false;
     };
-  }, [isScoreboard, setDateISO, mode, matchId, quarterIndex, location.state]);
+  }, [isScoreboard, settingsReady, setDateISO, mode, matchId, quarterIndex, location.state]);
 
   useEffect(() => {
     if (!isScoreboard) return;
@@ -428,9 +443,8 @@ export default function GamePage() {
     let active = true;
     function applyLiveIfNewer(data) {
       if (!data) return;
-      const ts = data.updated_at ? parseTimestampMs(data.updated_at) : Date.now();
-      if (ts >= lastLiveAtRef.current) {
-        lastLiveAtRef.current = ts;
+      if (isNewerLivePayload(data)) {
+        rememberLiveOrder(data);
         lastGoodLiveRef.current = data;
         setLiveView(data);
         setLiveFetchDebug({ source: 'poll', at: new Date().toISOString(), error: null, live: pickLiveDebug(data) });
@@ -441,6 +455,8 @@ export default function GamePage() {
           (mode !== data.mode || matchId !== data.match_id)
         ) {
           applyLiveSnapshotRef.current(data);
+        } else if (isScoreboard && data.match_id && data.match_id === matchId) {
+          acceptLiveMutation(data);
         }
       }
     }
@@ -470,9 +486,8 @@ export default function GamePage() {
         (payload) => {
           const live = payload?.new;
           if (!live || live.id !== 1) return;
-          const ts = live.updated_at ? parseTimestampMs(live.updated_at) : Date.now();
-          if (ts >= lastLiveAtRef.current) {
-            lastLiveAtRef.current = ts;
+          if (isNewerLivePayload(live)) {
+            rememberLiveOrder(live);
             lastGoodLiveRef.current = live;
             setLiveView(live);
             setLiveFetchDebug({ source: 'realtime', at: new Date().toISOString(), error: null, live: pickLiveDebug(live) });
@@ -483,6 +498,8 @@ export default function GamePage() {
               (mode !== 'tournament' || matchId !== live.match_id)
             ) {
               applyLiveSnapshotRef.current(live);
+            } else if (isScoreboard && live.match_id && live.match_id === matchId) {
+              acceptLiveMutation(live);
             }
           }
         }
@@ -514,7 +531,7 @@ export default function GamePage() {
         }
       const { data, error } = await supabase
         .from('player_entries')
-        .select('player_name, team_side, user_id')
+        .select('player_name, team_side, user_id, visitor_id')
         .eq('match_id', liveMatchId);
       if (error) {
         if (active && requestId === entriesRequestRef.current) {
@@ -542,13 +559,16 @@ export default function GamePage() {
         const shortName = formatAttendanceName(displayName);
         const normalized = {
           user_id: e.user_id,
+          visitor_id: e.visitor_id || null,
           player_name: displayName,
           fullName: String(profileData?.full_name || '').trim(),
           nickname: String(profileData?.nickname || '').trim(),
           email: String(profileData?.email || '').trim(),
           firstName: first,
           shortName,
-          attendeeKey: e.user_id ? `user:${e.user_id}` : `guest:${String(e.player_name || '').trim().toLowerCase()}`
+          attendeeKey: e.user_id
+            ? `user:${e.user_id}`
+            : (e.visitor_id ? `visitor:${e.visitor_id}` : `guest:${String(e.player_name || '').trim().toLowerCase()}`)
         };
         if (e.team_side === 'A') {
           a.push(shortName);
@@ -607,7 +627,7 @@ export default function GamePage() {
       }
       const byMatch = await supabase
         .from('basket_events')
-        .select('id, player_name, points, created_at')
+        .select('id, player_name, points, created_at, team_side, player_user_id, visitor_id')
         .eq('match_id', currentMatchId)
         .order('created_at', { ascending: false });
       const data = byMatch.data || [];
@@ -630,10 +650,10 @@ export default function GamePage() {
   const quickTeamB = (settings.defaultTeamB || 'Sem Colete').trim() || 'Sem Colete';
   const liveModeForView = safeLive?.mode || mode;
   const viewTeamA = quickViewMode
-    ? quickTeamA
+    ? (safeLive?.team_a || quickTeamA)
     : (liveModeForView === 'tournament' ? (safeLive?.team_a || teamAName) : (canEdit ? teamAName : (safeLive?.team_a || teamAName)));
   const viewTeamB = quickViewMode
-    ? quickTeamB
+    ? (safeLive?.team_b || quickTeamB)
     : (liveModeForView === 'tournament' ? (safeLive?.team_b || teamBName) : (canEdit ? teamBName : (safeLive?.team_b || teamBName)));
   const viewScoreA = canEdit ? scoreA : (safeLive?.score_a ?? scoreA);
   const viewScoreB = canEdit ? scoreB : (safeLive?.score_b ?? scoreB);
@@ -641,7 +661,9 @@ export default function GamePage() {
     if (!safeLive) return totalSeconds;
     const base = Number(safeLive.time_left ?? totalSeconds);
     if (safeLive.status !== 'running') return base;
-    const updatedAtMs = safeLive.updated_at ? parseTimestampMs(safeLive.updated_at) : 0;
+    const updatedAtMs = safeLive.started_at
+      ? parseTimestampMs(safeLive.started_at)
+      : (safeLive.updated_at ? parseTimestampMs(safeLive.updated_at) : 0);
     if (!updatedAtMs) return base;
     const elapsed = Math.max(0, Math.floor((observerNowMs - updatedAtMs) / 1000));
     return Math.max(0, base - elapsed);
@@ -651,8 +673,9 @@ export default function GamePage() {
   const timerAlert = safeViewTime <= settings.alertSeconds
     && safeViewTime > 0
     && (canEdit ? running : (safeLive?.status === 'running'));
+  const livePeriod = Number(safeLive?.quarter || 1);
   const viewLabel = safeLive?.mode === 'tournament'
-    ? `Quarter ${safeLive?.quarter || 1}`
+    ? (livePeriod <= currentMatchQuarters ? `Quarter ${livePeriod}` : `P${Math.max(1, livePeriod - currentMatchQuarters)}`)
     : (safeLive?.mode === 'quick'
       ? `Partida ${safeLive?.match_no || 1}`
       : label);
@@ -683,15 +706,27 @@ export default function GamePage() {
     const map = new Map();
     mergedEvents.forEach((e) => {
       const name = formatBasketPlayerName(e.player_name);
-      if (!map.has(name)) map.set(name, { one: 0, two: 0, three: 0 });
-      const row = map.get(name);
+      const identityKey = e.player_user_id
+        ? `user:${e.player_user_id}`
+        : (e.visitor_id ? `visitor:${e.visitor_id}` : `legacy:${String(e.player_name || '').trim().toLowerCase()}`);
+      if (!map.has(identityKey)) {
+        map.set(identityKey, {
+          name,
+          playerName: e.player_name,
+          playerUserId: e.player_user_id || null,
+          visitorId: e.visitor_id || null,
+          one: 0,
+          two: 0,
+          three: 0
+        });
+      }
+      const row = map.get(identityKey);
       if (e.points === 1) row.one += 1;
       if (e.points === 2) row.two += 1;
       if (e.points === 3) row.three += 1;
     });
-    return Array.from(map.entries())
-      .map(([name, c]) => ({
-        name,
+    return Array.from(map.values())
+      .map((c) => ({
         ...c,
         totalPoints: (c.one * 1) + (c.two * 2) + (c.three * 3),
         totalBaskets: c.one + c.two + c.three
@@ -734,30 +769,20 @@ export default function GamePage() {
       return;
     }
     try {
-      let clearQuery = supabase
-        .from('player_entries')
-        .delete()
-        .eq('match_id', currentMatchId);
-      clearQuery = person.user_id
-        ? clearQuery.eq('user_id', person.user_id)
-        : clearQuery.is('user_id', null).eq('player_name', person.player_name);
-      const { error: clearSelectedError } = await clearQuery;
-      if (clearSelectedError) throw clearSelectedError;
-
-      const { error: insertError } = await supabase
-        .from('player_entries')
-        .insert({
-          match_id: currentMatchId,
-          user_id: person.user_id,
-          player_name: person.player_name,
-          team_side: side,
-          date_iso: dateISO || todayISOInSaoPaulo()
-        });
-      if (insertError) throw insertError;
+      const visitorId = person.source === 'guest' ? person.id : (person.visitor_id || null);
+      await assignPlayerToMatch({
+        matchId: currentMatchId,
+        dateISO: safeLive?.business_date || dateISO || todayISOInSaoPaulo(),
+        teamSide: side,
+        playerName: person.player_name,
+        userId: person.user_id || null,
+        visitorId
+      });
       const firstName = String(person.player_name || '').trim().split(' ')[0] || person.player_name;
       const shortName = formatAttendanceName(person.player_name);
       const normalized = {
         user_id: person.user_id,
+        visitor_id: visitorId,
         player_name: person.player_name,
         firstName,
         shortName,
@@ -813,7 +838,9 @@ export default function GamePage() {
           .eq('match_id', currentMatchId);
         removeQuery = entry.user_id
           ? removeQuery.eq('user_id', entry.user_id)
-          : removeQuery.is('user_id', null).eq('player_name', entry.player_name);
+          : (entry.visitor_id
+            ? removeQuery.eq('visitor_id', entry.visitor_id)
+            : removeQuery.is('user_id', null).eq('player_name', entry.player_name));
         const { error } = await removeQuery;
         if (error) throw error;
       }
@@ -835,37 +862,30 @@ export default function GamePage() {
     return await resolveActiveQuickMatchId();
   }
 
-  async function registerBasketEvent(team, points, scorerName) {
+  async function registerBasketEvent(team, points, scorerEntry) {
     if (!canEdit) return true;
     if (![1, 2, 3].includes(points)) return true;
     const side = team === 'A' ? 'A' : 'B';
-    const scorer = scorerName || 'Outros';
+    const scorer = scorerEntry?.player_name || 'Outros';
     const currentMatchId = await resolveCurrentMatchIdForEvents();
     if (!currentMatchId) {
       return false;
     }
-    const { data, error } = await supabase
-      .from('basket_events')
-        .insert({
-        match_id: currentMatchId,
-        date_iso: dateISO || todayISOInSaoPaulo(),
-        mode: (safeLive?.mode || mode || 'quick'),
-        match_no: Number(safeLive?.match_no || quickMatchNumber || null),
-        team_side: side,
-        player_name: scorer,
+    try {
+      const live = await recordLiveBasket({
+        matchId: currentMatchId,
+        teamSide: side,
+        playerName: scorer,
         points,
-        created_by: user?.id || null
-      })
-      .select('id, player_name, points, created_at, team_side')
-      .single();
-    if (error) {
+        playerUserId: scorerEntry?.user_id || null,
+        visitorId: scorerEntry?.visitor_id || null
+      });
+      acceptLiveMutation(live);
+      setBasketReloadKey((k) => k + 1);
+      return true;
+    } catch {
       return false;
     }
-    if (data) {
-      setBasketEvents((prev) => [data, ...prev]);
-      setBasketReloadKey((k) => k + 1);
-    }
-    return true;
   }
 
   async function removeLastBasketEvent(team) {
@@ -883,12 +903,11 @@ export default function GamePage() {
       .maybeSingle();
     if (error) return false;
     if (!latest?.id) return false;
-    const { error: delError } = await supabase
-      .from('basket_events')
-      .delete()
-      .eq('id', latest.id);
-    if (delError) {
-      showAlert(delError.message || 'Erro ao remover cesta.');
+    try {
+      const live = await deleteLiveBasket(latest.id);
+      acceptLiveMutation(live);
+    } catch (err) {
+      showAlert(err.message || 'Erro ao remover cesta.');
       return false;
     }
     setBasketEvents((prev) => prev.filter((e) => e.id !== latest.id));
@@ -896,34 +915,35 @@ export default function GamePage() {
     return true;
   }
 
-  async function removeBasketByPlayerAndType(playerName, points) {
+  async function removeBasketByPlayerAndType(player, points) {
     if (!canEdit) return;
     const currentMatchId = await resolveCurrentMatchIdForEvents();
     if (!currentMatchId) return;
-    const { data: latest, error } = await supabase
+    let latestQuery = supabase
       .from('basket_events')
       .select('id, team_side, points, player_name, created_at')
       .eq('match_id', currentMatchId)
-      .eq('player_name', playerName)
       .eq('points', points)
       .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .limit(1);
+    if (player.playerUserId) latestQuery = latestQuery.eq('player_user_id', player.playerUserId);
+    else if (player.visitorId) latestQuery = latestQuery.eq('visitor_id', player.visitorId);
+    else latestQuery = latestQuery.eq('player_name', player.playerName || player.name);
+    const { data: latestRows, error } = await latestQuery;
+    const latest = latestRows?.[0] || null;
     if (error) {
       showAlert(error.message || 'Erro ao buscar cesta para excluir.');
       return;
     }
     if (!latest?.id) return;
-    const { error: delErr } = await supabase
-      .from('basket_events')
-      .delete()
-      .eq('id', latest.id);
-    if (delErr) {
-      showAlert(delErr.message || 'Erro ao excluir cesta.');
+    try {
+      const live = await deleteLiveBasket(latest.id);
+      acceptLiveMutation(live);
+    } catch (err) {
+      showAlert(err.message || 'Erro ao excluir cesta.');
       return;
     }
     setBasketEvents((prev) => prev.filter((e) => e.id !== latest.id));
-    addPoint(latest.team_side, -Number(points));
     setBasketReloadKey((k) => k + 1);
   }
 
@@ -934,12 +954,11 @@ export default function GamePage() {
 
   async function handleScoreChoice(points) {
     if (!scoringPrompt.open || !scoringPrompt.team || !scoringPrompt.entry) return;
-    const ok = await registerBasketEvent(scoringPrompt.team, points, scoringPrompt.entry.player_name);
+    const ok = await registerBasketEvent(scoringPrompt.team, points, scoringPrompt.entry);
     if (!ok) {
       showAlert('Não foi possível salvar a cesta no banco.');
       return;
     }
-    addPoint(scoringPrompt.team, points);
     setScoringPrompt({ open: false, team: null, entry: null });
   }
 
@@ -950,16 +969,19 @@ export default function GamePage() {
       showAlert('Partida ainda não disponível.');
       return;
     }
-    const { data: latest, error } = await supabase
+    let reductionQuery = supabase
       .from('basket_events')
       .select('id, team_side, points, player_name, created_at')
       .eq('match_id', currentMatchId)
       .eq('team_side', scoringPrompt.team)
-      .eq('player_name', scoringPrompt.entry.player_name)
       .eq('points', points)
       .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+      .limit(1);
+    if (scoringPrompt.entry.user_id) reductionQuery = reductionQuery.eq('player_user_id', scoringPrompt.entry.user_id);
+    else if (scoringPrompt.entry.visitor_id) reductionQuery = reductionQuery.eq('visitor_id', scoringPrompt.entry.visitor_id);
+    else reductionQuery = reductionQuery.eq('player_name', scoringPrompt.entry.player_name);
+    const { data: latestRows, error } = await reductionQuery;
+    const latest = latestRows?.[0] || null;
     if (error) {
       showAlert(error.message || 'Erro ao buscar cesta para excluir.');
       return;
@@ -968,16 +990,14 @@ export default function GamePage() {
       showAlert(`Esse jogador não tem cesta de ${points} ponto${points > 1 ? 's' : ''} para remover.`);
       return;
     }
-    const { error: delErr } = await supabase
-      .from('basket_events')
-      .delete()
-      .eq('id', latest.id);
-    if (delErr) {
-      showAlert(delErr.message || 'Erro ao excluir cesta.');
+    try {
+      const live = await deleteLiveBasket(latest.id);
+      acceptLiveMutation(live);
+    } catch (err) {
+      showAlert(err.message || 'Erro ao excluir cesta.');
       return;
     }
     setBasketEvents((prev) => prev.filter((e) => e.id !== latest.id));
-    addPoint(scoringPrompt.team, -Number(points));
     setBasketReloadKey((k) => k + 1);
     setScoringPrompt({ open: false, team: null, entry: null });
   }
@@ -987,7 +1007,7 @@ export default function GamePage() {
   }, [safeLive?.match_id, safeLive?.match_no, mode, quickMatchNumber]);
 
   async function handleEndMatch() {
-    pause();
+    await pause();
     if (mode === 'tournament') {
       const ok = await askConfirm('Deseja encerrar a partida inteira agora?');
       if (!ok) return;
@@ -1002,22 +1022,23 @@ export default function GamePage() {
     }
   }
 
+  async function handleEndQuarter() {
+    if (mode !== 'tournament') return;
+    await pause();
+    const periodName = quarterIndex < currentMatchQuarters
+      ? `Quarter ${quarterIndex + 1}`
+      : `Prorrogação ${overtimeCount || Math.max(1, quarterIndex - currentMatchQuarters + 1)}`;
+    const ok = await askConfirm(`Todas as cestas deste período foram registradas? Finalizar ${periodName}?`);
+    if (!ok) return;
+    await advanceQuarterOrFinish();
+  }
+
   async function handleSecondAction() {
-    if (mode === 'tournament') {
-      navigate('/tournament');
-      return;
-    }
-    const ok = await askConfirm('Deseja encerrar o dia e ver o resumo?');
+    const ok = await askConfirm('Deseja finalizar o dia? A partida atual também será finalizada.');
     if (!ok) return;
 
-    if (scoreA !== 0 || scoreB !== 0) {
-      const salvar = await askConfirm('Partida atual não encerrada. Deseja salvar antes de ver o resumo?');
-      if (salvar) {
-        await saveCurrentIfNeeded();
-      }
-    }
-
-    pause();
+    await pause();
+    await endLiveGame();
     const startUtc = new Date(`${dateISO}T00:00:00-03:00`).toISOString();
     const endUtc = new Date(`${dateISO}T23:59:59-03:00`).toISOString();
     await supabase.from('daily_attendance').delete().eq('date_iso', dateISO);
@@ -1025,7 +1046,6 @@ export default function GamePage() {
     if (visitorsDelete.error && !String(visitorsDelete.error.message || '').includes('daily_visitors')) throw visitorsDelete.error;
     await supabase.from('daily_attendance').delete().gte('checked_at', startUtc).lte('checked_at', endUtc);
     clearGameState();
-    endLiveGame();
     navigate(`/history?summary=1&date=${dateISO}&dateTo=${dateISO}`);
   }
 
@@ -1038,7 +1058,7 @@ export default function GamePage() {
 
   const enablePoints = running || ajusteFinalAtivo;
   const fmtBasketCount = (value) => String(Number(value || 0)).padStart(2, '0');
-  const playDisabled = !canEdit || running || (totalSeconds === 0 && ajusteFinalAtivo) || (isRapidMode && !quickReadyToPlay);
+  const playDisabled = !settingsReady || !canEdit || running || (totalSeconds === 0 && ajusteFinalAtivo) || (isRapidMode && !quickReadyToPlay);
   const showGameDiagnostic = !!user && (isMaster || profile?.role === 'master');
   const diagnosticText = useMemo(() => JSON.stringify({
     deploy: DEPLOY_DEBUG_VERSION,
@@ -1314,19 +1334,19 @@ export default function GamePage() {
                     {`${idx + 1}. ${s.name}: ${s.totalPoints} pontos 🏀\t(${fmtBasketCount(s.one)}) 1 ponto`}
                   </span>
                   {s.name !== 'Outros' ? (
-                    <button className="basket-del-btn" onClick={() => removeBasketByPlayerAndType(s.name, 1)}>❌</button>
+                    <button className="basket-del-btn" onClick={() => removeBasketByPlayerAndType(s, 1)}>❌</button>
                   ) : null}
                   <span className="basket-tabbed-line">
                     {`\t(${fmtBasketCount(s.two)}) 2 pontos`}
                   </span>
                   {s.name !== 'Outros' ? (
-                    <button className="basket-del-btn" onClick={() => removeBasketByPlayerAndType(s.name, 2)}>❌</button>
+                    <button className="basket-del-btn" onClick={() => removeBasketByPlayerAndType(s, 2)}>❌</button>
                   ) : null}
                   <span className="basket-tabbed-line">
                     {`\t(${fmtBasketCount(s.three)}) 3 pontos`}
                   </span>
                   {s.name !== 'Outros' ? (
-                    <button className="basket-del-btn" onClick={() => removeBasketByPlayerAndType(s.name, 3)}>❌</button>
+                    <button className="basket-del-btn" onClick={() => removeBasketByPlayerAndType(s, 3)}>❌</button>
                   ) : null}
                 </>
               ) : (
@@ -1452,6 +1472,17 @@ export default function GamePage() {
           <div className="modal">
             <div className="modal-title">Opções</div>
             <div className="actions">
+              {mode === 'tournament' ? (
+                <button
+                  className="btn-controle"
+                  onClick={async () => {
+                    setActionsMenuOpen(false);
+                    await handleEndQuarter();
+                  }}
+                >
+                  {periodActionLabel}
+                </button>
+              ) : null}
               <button
                 className="btn-controle"
                 onClick={async () => {
@@ -1459,7 +1490,7 @@ export default function GamePage() {
                   await handleEndMatch();
                 }}
               >
-                Encerrar Partida
+                Finalizar Partida
               </button>
               <button
                 className="btn-controle"
@@ -1468,7 +1499,7 @@ export default function GamePage() {
                   await handleSecondAction();
                 }}
               >
-                Encerrar Dia
+                Finalizar Dia
               </button>
               <button className="btn-outline" onClick={() => setActionsMenuOpen(false)}>Cancelar</button>
             </div>

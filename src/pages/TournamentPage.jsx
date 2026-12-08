@@ -4,9 +4,9 @@ import Modal from '../components/Modal';
 import { useGame } from '../contexts/GameContext';
 import { useAuth } from '../contexts/AuthContext';
 import ObserverOnlyNote from '../components/ObserverOnlyNote';
-import { createMatch, createTeam, deleteMatch, deleteTeam, fetchNextMatchNo, fetchTeams } from '../lib/api';
+import { createTeam, createTournamentMatchAtomic, deleteMatch, deleteTeam, fetchTeams } from '../lib/api';
 import { formatDateBR, formatTime } from '../utils/time';
-import { createTournament, updateTournament, fetchMatchesByTournament } from '../lib/tournaments';
+import { createTournament, updateTournament, fetchMatchesByTournament, fetchTournament } from '../lib/tournaments';
 import { loadCurrentTournamentId, saveCurrentTournamentId, clearCurrentTournamentId } from '../utils/tournament';
 import DateWheelField from '../components/DateWheelField';
 
@@ -45,13 +45,17 @@ export default function TournamentPage() {
     setLoading(true);
     try {
       let currentId = loadCurrentTournamentId();
-      if (!currentId) {
-        const t = await createTournament({
-          start_date: startDate,
-          status: 'active'
-        });
-        currentId = t.id;
-        saveCurrentTournamentId(currentId);
+      if (currentId) {
+        try {
+          const current = await fetchTournament(currentId);
+          if (current.status !== 'active' || current.start_date !== startDate) {
+            clearCurrentTournamentId();
+            currentId = null;
+          }
+        } catch {
+          clearCurrentTournamentId();
+          currentId = null;
+        }
       }
       setTournamentId(currentId);
       await loadAll(currentId);
@@ -151,22 +155,25 @@ export default function TournamentPage() {
 
     try {
       const matchDate = tournamentDate || dateISO || new Date().toISOString().slice(0, 10);
-      const nextNo = await fetchNextMatchNo({ dateISO: matchDate, mode: 'tournament', tournamentId });
-      await createMatch({
-        date_iso: matchDate,
-        mode: 'tournament',
-        tournament_id: tournamentId,
-        team_a_id: teamA.id,
-        team_b_id: teamB.id,
-        team_a_name: teamA.name,
-        team_b_name: teamB.name,
+      let activeTournamentId = tournamentId;
+      if (!activeTournamentId) {
+        const tournament = await createTournament({ start_date: matchDate, status: 'active' });
+        activeTournamentId = tournament.id;
+        setTournamentId(activeTournamentId);
+        saveCurrentTournamentId(activeTournamentId);
+      }
+      await createTournamentMatchAtomic({
+        dateISO: matchDate,
+        tournamentId: activeTournamentId,
+        teamAId: teamA.id,
+        teamBId: teamB.id,
+        teamAName: teamA.name,
+        teamBName: teamB.name,
         quarters,
-        durations: finalDurations,
-        match_no: nextNo,
-        status: 'pending'
+        durations: finalDurations
       });
       closeModal();
-      await loadAll();
+      await loadAll(activeTournamentId);
     } catch (err) {
       showAlert(err.message || 'Erro ao criar partida');
     }

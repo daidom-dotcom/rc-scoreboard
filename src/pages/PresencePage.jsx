@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useGame } from '../contexts/GameContext';
@@ -16,6 +16,7 @@ export default function PresencePage() {
   const [done, setDone] = useState(false);
   const [guestName, setGuestName] = useState('');
   const [guestList, setGuestList] = useState([]);
+  const registrationKeyRef = useRef('');
 
   async function loadGuests(targetDate = todayISOInSaoPaulo()) {
     try {
@@ -36,19 +37,23 @@ export default function PresencePage() {
     let active = true;
     async function registerPresence() {
       const dateISO = todayISOInSaoPaulo();
+      const registrationKey = `${user.id}:${dateISO}`;
+      if (registrationKeyRef.current === registrationKey) return;
+      registrationKeyRef.current = registrationKey;
       const fullName = preferredDisplayName({ nickname: profile?.nickname, full_name: profile?.full_name, email: user?.email }) || 'Jogador';
       const shortName = preferredShortGreeting({ nickname: profile?.nickname, full_name: profile?.full_name, email: user?.email }) || fullName;
       if (!active) return;
       setSavedName(shortName);
       setSavedDate(dateISO);
-      setDone(true);
       try {
         await upsertDailyAttendance({
           user_id: user.id,
           player_name: fullName,
           date_iso: dateISO
         });
+        if (active) setDone(true);
       } catch (err) {
+        registrationKeyRef.current = '';
         showAlert(err.message || 'Não foi possível registrar presença.');
       }
     }

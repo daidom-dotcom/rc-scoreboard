@@ -71,7 +71,7 @@ export async function fetchDailyAttendance(dateISO) {
     user_id: null,
     checked_at: row.created_at,
     source: 'guest',
-    attendee_key: `guest:${String(row.player_name || '').trim().toLowerCase()}`
+    attendee_key: `visitor:${row.id}`
   }));
   return [...userRows, ...guestRows].sort((a, b) => String(a.player_name || '').localeCompare(String(b.player_name || ''), 'pt-BR'));
 }
@@ -297,10 +297,7 @@ export async function upsertMatchResult(payload) {
 }
 
 export async function upsertLiveGame(payload) {
-  const safePayload = {
-    ...payload,
-    updated_at: new Date().toISOString()
-  };
+  const { updated_at: _updatedAt, revision: _revision, ...safePayload } = payload || {};
   const { data, error } = await supabase
     .from('live_game')
     .upsert(safePayload)
@@ -311,10 +308,7 @@ export async function upsertLiveGame(payload) {
 }
 
 export async function updateLiveGame(payload) {
-  const safePayload = {
-    ...payload,
-    updated_at: new Date().toISOString()
-  };
+  const { updated_at: _updatedAt, revision: _revision, ...safePayload } = payload || {};
   const { data, error } = await supabase
     .from('live_game')
     .update(safePayload)
@@ -333,6 +327,147 @@ export async function fetchLiveGame() {
     .maybeSingle();
   if (error) throw error;
   return data || null;
+}
+
+function firstRpcRow(data) {
+  return Array.isArray(data) ? (data[0] || null) : (data || null);
+}
+
+export async function prepareQuickGame({ dateISO, teamA, teamB, durationSeconds, matchNo = null }) {
+  const { data, error } = await supabase.rpc('prepare_quick_game', {
+    date_iso_input: dateISO,
+    team_a_input: teamA,
+    team_b_input: teamB,
+    duration_input: durationSeconds,
+    requested_match_no: matchNo
+  });
+  if (error) throw error;
+  return firstRpcRow(data);
+}
+
+export async function prepareTournamentGame(matchId) {
+  const { data, error } = await supabase.rpc('prepare_tournament_game', {
+    match_id_input: matchId
+  });
+  if (error) throw error;
+  return firstRpcRow(data);
+}
+
+export async function createTournamentMatchAtomic(payload) {
+  const { data, error } = await supabase.rpc('create_tournament_match_atomic', {
+    tournament_id_input: payload.tournamentId,
+    date_iso_input: payload.dateISO,
+    team_a_id_input: payload.teamAId,
+    team_b_id_input: payload.teamBId,
+    team_a_name_input: payload.teamAName,
+    team_b_name_input: payload.teamBName,
+    quarters_input: payload.quarters,
+    durations_input: payload.durations
+  });
+  if (error) throw error;
+  return data;
+}
+
+export async function syncLiveClock({ matchId, status, timeLeft, quarter = null }) {
+  const { data, error } = await supabase.rpc('sync_live_clock', {
+    match_id_input: matchId,
+    status_input: status,
+    time_left_input: timeLeft,
+    quarter_input: quarter
+  });
+  if (error) throw error;
+  return firstRpcRow(data);
+}
+
+export async function recordLiveBasket({ matchId, teamSide, playerName, points, playerUserId = null, visitorId = null }) {
+  const { data, error } = await supabase.rpc('record_live_basket_atomic', {
+    match_id_input: matchId,
+    team_side_input: teamSide,
+    player_name_input: playerName,
+    points_input: points,
+    player_user_id_input: playerUserId,
+    visitor_id_input: visitorId
+  });
+  if (error) throw error;
+  return firstRpcRow(data);
+}
+
+export async function deleteLiveBasket(eventId) {
+  const { data, error } = await supabase.rpc('delete_live_basket_atomic', {
+    event_id_input: eventId
+  });
+  if (error) throw error;
+  return firstRpcRow(data);
+}
+
+export async function finishLiveMatch(matchId) {
+  const { data, error } = await supabase.rpc('finish_live_match', {
+    match_id_input: matchId
+  });
+  if (error) throw error;
+  return firstRpcRow(data);
+}
+
+export async function rolloverLiveDay(todayISO) {
+  const { data, error } = await supabase.rpc('rollover_live_day', {
+    today_input: todayISO
+  });
+  if (error) throw error;
+  return firstRpcRow(data);
+}
+
+export async function assignPlayerToMatch({ matchId, dateISO, teamSide, playerName, userId = null, visitorId = null }) {
+  const { data, error } = await supabase.rpc('assign_player_to_match', {
+    match_id_input: matchId,
+    date_iso_input: dateISO,
+    team_side_input: teamSide,
+    player_name_input: playerName,
+    user_id_input: userId,
+    visitor_id_input: visitorId
+  });
+  if (error) throw error;
+  return data;
+}
+
+export async function adminDeleteBasketEvent(eventId) {
+  const { error } = await supabase.rpc('admin_delete_basket_event', {
+    event_id_input: eventId
+  });
+  if (error) throw error;
+}
+
+export async function adminUpdateBasketEvent({ eventId, points, playerName, playerUserId = null, visitorId = null }) {
+  const { error } = await supabase.rpc('admin_update_basket_event', {
+    event_id_input: eventId,
+    points_input: points,
+    player_name_input: playerName,
+    player_user_id_input: playerUserId,
+    visitor_id_input: visitorId
+  });
+  if (error) throw error;
+}
+
+export async function deleteMatchActivity(matchId) {
+  const { error } = await supabase.rpc('delete_match_activity', {
+    match_id_input: matchId
+  });
+  if (error) throw error;
+}
+
+export async function deleteDayActivity(dateISO) {
+  const { error } = await supabase.rpc('delete_day_activity', {
+    date_iso_input: dateISO
+  });
+  if (error) throw error;
+}
+
+export async function removeDayAttendee({ dateISO, attendanceId, source }) {
+  const { error } = await supabase.rpc('remove_day_attendee', {
+    date_iso_input: dateISO,
+    attendance_id_input: attendanceId,
+    source_input: source
+  });
+  if (error) throw error;
 }
 
 export async function fetchLiveControlLock() {

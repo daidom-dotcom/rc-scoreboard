@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { createMatch, deleteMatch, deletePendingQuickMatch, fetchAppSettings, fetchLiveGame, fetchNextMatchNo, findLatestPendingQuick, findPendingQuickMatch, sendMatchSummaryEmail, updateMatch, updateLiveGame, upsertLiveGame, upsertMatchResult } from '../lib/api';
+import { createMatch, deleteMatch, fetchAppSettings, fetchLiveGame, fetchNextMatchNo, findLatestPendingQuick, findPendingQuickMatch, finishLiveMatch, prepareQuickGame, prepareTournamentGame, rolloverLiveDay, sendMatchSummaryEmail, syncLiveClock, updateMatch, updateLiveGame, upsertLiveGame, upsertMatchResult } from '../lib/api';
 import { supabase } from '../lib/supabase';
 import { formatTime, todayISOInSaoPaulo } from '../utils/time';
 import { loadAppDate, loadSettings, sanitizeSettings, saveAppDate, saveSettings } from '../utils/storage';
@@ -30,6 +30,7 @@ export function GameProvider({ children }) {
   const { user, isScoreboard, isMaster } = useAuth();
   const canControlLive = !!user && isScoreboard;
   const [settings, setSettings] = useState(() => loadSettings() || defaultSettings);
+  const [settingsReady, setSettingsReady] = useState(false);
   const [dateISO, setDateISO] = useState(() => loadAppDate() || todayISOInSaoPaulo());
 
   const quickTeamA = (settings.defaultTeamA || 'Com Colete').trim() || 'Com Colete';
@@ -78,6 +79,9 @@ export function GameProvider({ children }) {
   const liveRestoreRef = useRef(false);
   const lastLiveRestoreAtRef = useRef(0);
   const lastAppliedLiveRef = useRef(null);
+  const clockSyncInFlightRef = useRef(false);
+  const pendingClockSyncRef = useRef(null);
+  const clockSyncWaitersRef = useRef([]);
 
   function getActiveDateISO() {
     const today = todayISOInSaoPaulo();
@@ -116,6 +120,7 @@ export function GameProvider({ children }) {
 
   async function isLiveFromActiveDate(live) {
     if (!isActiveLiveGame(live)) return false;
+    if (live.business_date) return live.business_date === getActiveDateISO();
     const matchDate = await getLiveMatchDate(live);
     return !!matchDate && matchDate === getActiveDateISO();
   }
@@ -129,15 +134,61 @@ export function GameProvider({ children }) {
       activeDate: getActiveDateISO()
     });
     try {
-      await updateLiveGame({
-        status: 'ended',
-        time_left: 0,
-        reset_at: new Date().toISOString()
-      });
+      await rolloverLiveDay(getActiveDateISO());
     } catch (err) {
       logDebug(`${source}.endStaleLiveError`, err?.message || 'unknown');
     }
     lastAppliedLiveRef.current = null;
+  }
+
+  function acceptLiveMutation(live, { includeClock = false } = {}) {
+    if (!live) return;
+    lastAppliedLiveRef.current = live;
+    const nextScoreA = numberOrFallback(live.score_a, scoreARef.current);
+    const nextScoreB = numberOrFallback(live.score_b, scoreBRef.current);
+    scoreARef.current = nextScoreA;
+    scoreBRef.current = nextScoreB;
+    setScoreA(nextScoreA);
+    setScoreB(nextScoreB);
+    if (includeClock) {
+      setTotalSeconds(numberOrFallback(live.time_left, totalSeconds));
+      setQuarterIndex(Math.max(0, numberOrFallback(live.quarter, 1) - 1));
+      setRunning(live.status === 'running');
+    }
+  }
+
+  async function flushClockSync() {
+    if (clockSyncInFlightRef.current) return;
+    clockSyncInFlightRef.current = true;
+    try {
+      while (pendingClockSyncRef.current) {
+        const payload = pendingClockSyncRef.current;
+        pendingClockSyncRef.current = null;
+        try {
+          const live = await syncLiveClock(payload);
+          if (live) lastAppliedLiveRef.current = live;
+        } catch (err) {
+          logDebug('clockSync.error', err?.message || 'unknown');
+        }
+      }
+    } finally {
+      clockSyncInFlightRef.current = false;
+      if (pendingClockSyncRef.current) {
+        flushClockSync();
+      } else {
+        const waiters = clockSyncWaitersRef.current.splice(0);
+        waiters.forEach((resolve) => resolve());
+      }
+    }
+  }
+
+  function queueClockSync(payload) {
+    if (!canControlLive || !payload?.matchId) return Promise.resolve();
+    pendingClockSyncRef.current = payload;
+    flushClockSync();
+    return new Promise((resolve) => {
+      clockSyncWaitersRef.current.push(resolve);
+    });
   }
 
   useEffect(() => {
@@ -503,6 +554,8 @@ export function GameProvider({ children }) {
         setSettings(merged);
       } catch {
         // fallback local
+      } finally {
+        if (active) setSettingsReady(true);
       }
     }
     loadRemoteSettings();
@@ -516,8 +569,8 @@ export function GameProvider({ children }) {
   }, [dateISO]);
 
   useEffect(() => {
-    refreshQuickNumber();
-  }, [dateISO]);
+    if (isScoreboard) refreshQuickNumber();
+  }, [dateISO, isScoreboard]);
 
   useEffect(() => {
     if (!running) return;
@@ -566,25 +619,6 @@ export function GameProvider({ children }) {
   }, [settings.quickDurationSeconds]);
 
   useEffect(() => {
-    if (mode !== 'quick') return;
-    if (!matchId) return;
-    pushLiveGame({
-      id: 1,
-      status: running ? 'running' : 'paused',
-      mode: 'quick',
-      match_id: matchId || null,
-      match_no: quickMatchNumber,
-      quarter: 1,
-      time_left: totalSeconds,
-      team_a: teamAName,
-      team_b: teamBName,
-      score_a: scoreARef.current,
-      score_b: scoreBRef.current,
-      reset_at: null
-    });
-  }, [canControlLive, mode, matchId, quickMatchNumber, running, totalSeconds, teamAName, teamBName, scoreA, scoreB]);
-
-  useEffect(() => {
     let active = true;
     async function hydrateTournamentMatch() {
       if (mode !== 'tournament' || !matchId) return;
@@ -597,17 +631,53 @@ export function GameProvider({ children }) {
       if (!active || error || !data?.id) return;
       currentMatchRef.current = data;
       setCurrentMatchQuarters(Number(data.quarters || 1));
+      setCurrentTournamentId(data.tournament_id || null);
       setTeamAName(data.team_a_name || data.teamA || 'TIME 1');
       setTeamBName(data.team_b_name || data.teamB || 'TIME 2');
       const currentIndex = Math.max(0, Number(quarterIndex || 0));
       const currentSeconds = Number(data.durations?.[currentIndex] || totalSeconds || settings.quickDurationSeconds);
       setCurrentDurationSeconds(currentSeconds);
+      setOvertimeCount(Math.max(0, (currentIndex + 1) - Number(data.quarters || 1)));
     }
     hydrateTournamentMatch();
     return () => {
       active = false;
     };
   }, [mode, matchId, quarterIndex, running, totalSeconds, settings.quickDurationSeconds]);
+
+  useEffect(() => {
+    let active = true;
+    async function hydrateBasketCounters() {
+      if (!matchId) {
+        setBasketsA({ one: 0, two: 0, three: 0 });
+        setBasketsB({ one: 0, two: 0, three: 0 });
+        basketsARef.current = { one: 0, two: 0, three: 0 };
+        basketsBRef.current = { one: 0, two: 0, three: 0 };
+        return;
+      }
+      const { data, error } = await supabase
+        .from('basket_events')
+        .select('team_side,points')
+        .eq('match_id', matchId);
+      if (!active || error) return;
+      const nextA = { one: 0, two: 0, three: 0 };
+      const nextB = { one: 0, two: 0, three: 0 };
+      (data || []).forEach((event) => {
+        const target = event.team_side === 'A' ? nextA : nextB;
+        if (Number(event.points) === 1) target.one += 1;
+        if (Number(event.points) === 2) target.two += 1;
+        if (Number(event.points) === 3) target.three += 1;
+      });
+      basketsARef.current = nextA;
+      basketsBRef.current = nextB;
+      setBasketsA(nextA);
+      setBasketsB(nextB);
+    }
+    hydrateBasketCounters();
+    return () => {
+      active = false;
+    };
+  }, [matchId]);
 
   useEffect(() => {
     if (running && totalSeconds > 0) return;
@@ -668,12 +738,9 @@ export function GameProvider({ children }) {
     if (error) return null;
     const list = data || [];
     if (!list.length) return null;
-    const keep = list[0];
-    const removeIds = list.slice(1).map((m) => m.id);
-    if (removeIds.length) {
-      await supabase.from('matches').delete().in('id', removeIds);
-    }
-    return keep;
+    // Never delete pending rows while discovering state. Database constraints/RPCs
+    // decide which match is active; reads must remain side-effect free.
+    return list[0];
   }
 
   async function settlePreviousPendingQuick(date, nextNo) {
@@ -853,6 +920,11 @@ export function GameProvider({ children }) {
     const run = (async () => {
     clearDebugTrail();
     logDebug('startQuick.begin', { dateISO: getActiveDateISO() });
+    if (!settingsReady) {
+      logDebug('startQuick.settingsNotReady');
+      showAlert('Aguarde as configurações oficiais carregarem.');
+      return null;
+    }
     let live = null;
     try {
       live = await withTimeout(fetchLiveGame(), 2500, 'fetchLiveGame');
@@ -884,42 +956,23 @@ export function GameProvider({ children }) {
         await endStaleLiveGame(live, 'startQuick');
       }
     }
-    setMode('quick');
-    setMatchId(null);
-    setQuarterIndex(0);
-    setTeamAName(quickTeamA);
-    setTeamBName(quickTeamB);
-    resetCounters();
-    setCurrentDurationSeconds(settings.quickDurationSeconds);
-    setTotalSeconds(settings.quickDurationSeconds);
-    setAjusteFinalAtivo(false);
-    setRunning(false);
-    remoteResetRef.current = false;
     try {
-      const nextNo = await refreshQuickNumber();
-      setQuickMatchNumber(nextNo);
-      logDebug('startQuick.nextNo', { nextNo });
-      const nextMatch = await ensureQuickMatch(nextNo);
-      if (nextMatch?.id) {
-        logDebug('startQuick.matchReady', { id: nextMatch.id, match_no: nextNo });
-        await guardedUpsertLiveGame({
-          id: 1,
-          status: 'paused',
-          mode: 'quick',
-          match_id: nextMatch.id,
-          match_no: nextNo,
-          quarter: 1,
-          time_left: settings.quickDurationSeconds,
-          team_a: quickTeamA,
-          team_b: quickTeamB,
-          score_a: 0,
-          score_b: 0,
-          reset_at: null
-        }, 'startQuick.liveReadyUpsert');
-        logDebug('startQuick.liveReady', { match_id: nextMatch.id, match_no: nextNo });
-      } else {
-        logDebug('startQuick.matchMissingAfterEnsure');
-      }
+      await rolloverLiveDay(getActiveDateISO());
+      const preparedLive = await prepareQuickGame({
+        dateISO: getActiveDateISO(),
+        teamA: quickTeamA,
+        teamB: quickTeamB,
+        durationSeconds: settings.quickDurationSeconds
+      });
+      if (!preparedLive?.match_id) throw new Error('O banco não preparou a partida rápida.');
+      remoteResetRef.current = false;
+      applyLiveSnapshot(preparedLive);
+      logDebug('startQuick.liveReady', {
+        match_id: preparedLive.match_id,
+        match_no: preparedLive.match_no,
+        revision: preparedLive.revision || null
+      });
+      return preparedLive;
     } catch (err) {
       setLastError(err);
       logDebug('startQuick.error', err?.message || 'unknown');
@@ -954,43 +1007,15 @@ export function GameProvider({ children }) {
       logDebug('startTournamentMatch.liveCheckFailed', err?.message || 'unknown');
     }
 
-    setMode('tournament');
-    if (match.date_iso) {
-      setDateISO(match.date_iso);
-    }
-    setCurrentTournamentId(match.tournament_id || null);
-    setMatchId(match.id);
-    setQuarterIndex(0);
-    setCurrentMatchQuarters(Number(match.quarters || 1));
-    setOvertimeCount(0);
+    const preparedLive = await prepareTournamentGame(match.id);
+    if (!preparedLive?.match_id) throw new Error('O banco não preparou a partida do torneio.');
+    if (match.date_iso) setDateISO(match.date_iso);
     currentMatchRef.current = match;
-    setTeamAName(match.team_a_name || match.teamA || 'TIME 1');
-    setTeamBName(match.team_b_name || match.teamB || 'TIME 2');
-    resetCounters();
-    const initial = match.durations?.[0] || settings.quickDurationSeconds;
-    setCurrentDurationSeconds(initial);
-    setTotalSeconds(initial);
-    setAjusteFinalAtivo(false);
-    setRunning(false);
+    setCurrentTournamentId(match.tournament_id || null);
+    setCurrentMatchQuarters(Number(match.quarters || 1));
     remoteResetRef.current = false;
-    const tournamentLivePayload = {
-      id: 1,
-      status: 'paused',
-      mode: 'tournament',
-      match_id: match.id,
-      match_no: match.match_no || null,
-      quarter: 1,
-      time_left: initial,
-      team_a: match.team_a_name || match.teamA || 'TIME 1',
-      team_b: match.team_b_name || match.teamB || 'TIME 2',
-      score_a: 0,
-      score_b: 0,
-      reset_at: null
-    };
-    if (user && (isScoreboard || isMaster)) {
-      const live = await upsertLiveGame(tournamentLivePayload);
-      lastAppliedLiveRef.current = live || tournamentLivePayload;
-    }
+    applyLiveSnapshot(preparedLive);
+    return preparedLive;
   }
 
   async function play() {
@@ -1000,113 +1025,55 @@ export function GameProvider({ children }) {
       remoteResetRef.current = false;
     }
     setAjusteFinalAtivo(false);
-    setRunning(true);
     // Unlock only the WebAudio context on user gesture; do not prime HTMLAudio here.
     // Priming the horn pauses Apple Music on iPad.
     ensureAudioReady().catch(() => {});
-    let ensuredQuick = null;
-    const restoringTournament = isActiveTournamentLive(lastAppliedLiveRef.current) || mode === 'tournament';
-    if (mode === 'quick' && !restoringTournament) {
-      ensuredQuick = await ensureQuickMatch();
-      if (!ensuredQuick?.id && !matchId) return;
+    let activeMatchId = lastAppliedLiveRef.current?.match_id || matchId;
+    if (!activeMatchId && mode === 'quick') {
+      const prepared = await startQuick();
+      activeMatchId = prepared?.match_id || null;
     }
-    if (ensuredQuick?.id) {
-      setMatchId(ensuredQuick.id);
-      matchIdRef.current = ensuredQuick.id;
-    }
-    pushLiveGame(buildLivePayload({
+    if (!activeMatchId) return;
+    setRunning(true);
+    queueClockSync({
+      matchId: activeMatchId,
       status: 'running',
-      match_id: restoringTournament
-        ? (lastAppliedLiveRef.current?.match_id || currentMatchRef.current?.id || matchId)
-        : (ensuredQuick?.id || matchId),
-      score_a: scoreARef.current,
-      score_b: scoreBRef.current,
-      time_left: totalSeconds
-    }));
+      timeLeft: totalSeconds,
+      quarter: mode === 'tournament' ? quarterIndex + 1 : 1
+    });
   }
 
   function pause() {
-    if (!canControlLive) return;
-    if (remoteResetRef.current) return;
-    if (mode === 'quick' && !matchId) return;
+    if (!canControlLive) return Promise.resolve();
+    if (remoteResetRef.current) return Promise.resolve();
+    if (mode === 'quick' && !matchId) return Promise.resolve();
     setRunning(false);
-    pushLiveGame(buildLivePayload({
+    return queueClockSync({
+      matchId: lastAppliedLiveRef.current?.match_id || matchId,
       status: 'paused',
-      score_a: scoreARef.current,
-      score_b: scoreBRef.current,
-      time_left: totalSeconds
-    }));
-  }
-
-  function addPoint(team, value) {
-    if (!canControlLive) return;
-    const delta = Number(value) || 0;
-    const canEdit = running || ajusteFinalAtivo || delta < 0;
-    if (!canEdit) return;
-    if (remoteResetRef.current) return;
-
-    if (team === 'A') {
-      setScoreA((prev) => {
-        const nextScore = Math.max(0, prev + delta);
-        scoreARef.current = nextScore;
-        pushLiveGame(buildLivePayload({
-          score_a: nextScore,
-          score_b: scoreBRef.current
-        }));
-        return nextScore;
-      });
-      setBasketsA((prev) => {
-        const next = { ...prev };
-        if (delta === 1) next.one += 1;
-        if (delta === 2) next.two += 1;
-        if (delta === 3) next.three += 1;
-        if (delta === -1) {
-          if (next.three > 0) next.three -= 1;
-          else if (next.two > 0) next.two -= 1;
-          else if (next.one > 0) next.one -= 1;
-        }
-        if (delta === -2 && next.two > 0) next.two -= 1;
-        if (delta === -3 && next.three > 0) next.three -= 1;
-        basketsARef.current = next;
-        return next;
-      });
-    }
-
-    if (team === 'B') {
-      setScoreB((prev) => {
-        const nextScore = Math.max(0, prev + delta);
-        scoreBRef.current = nextScore;
-        pushLiveGame(buildLivePayload({
-          score_a: scoreARef.current,
-          score_b: nextScore
-        }));
-        return nextScore;
-      });
-      setBasketsB((prev) => {
-        const next = { ...prev };
-        if (delta === 1) next.one += 1;
-        if (delta === 2) next.two += 1;
-        if (delta === 3) next.three += 1;
-        if (delta === -1) {
-          if (next.three > 0) next.three -= 1;
-          else if (next.two > 0) next.two -= 1;
-          else if (next.one > 0) next.one -= 1;
-        }
-        if (delta === -2 && next.two > 0) next.two -= 1;
-        if (delta === -3 && next.three > 0) next.three -= 1;
-        basketsBRef.current = next;
-        return next;
-      });
-    }
+      timeLeft: totalSeconds,
+      quarter: mode === 'tournament' ? quarterIndex + 1 : 1
+    });
   }
 
   async function handleTimerEnd() {
+    try {
+      const stoppedLive = await syncLiveClock({
+        matchId: lastAppliedLiveRef.current?.match_id || matchId || currentMatchRef.current?.id,
+        status: 'paused',
+        timeLeft: 0,
+        quarter: mode === 'tournament' ? quarterIndex + 1 : 1
+      });
+      if (stoppedLive) lastAppliedLiveRef.current = stoppedLive;
+    } catch (err) {
+      logDebug('timerEnd.clockStopError', err?.message || 'unknown');
+    }
     if (mode === 'tournament') {
-      const ok = await askConfirm(`Tempo encerrado! Encerrar ${getTournamentPeriodLabel()}?`);
+      const ok = await askConfirm(`Tempo encerrado! Todas as cestas deste período foram registradas? Finalizar ${getTournamentPeriodLabel()}?`);
       if (ok) await advanceQuarterOrFinish();
       else {
         setAjusteFinalAtivo(true);
-        showAlert(`${getTournamentPeriodLabel()} ficou em 00:00. Ajuste o placar se precisar e depois continue.`);
+        showAlert(`${getTournamentPeriodLabel()} ficou aberto em 00:00. Registre todas as cestas faltantes e finalize o período pela chave.`);
       }
     } else {
       const ok = await askConfirm('Tempo encerrado! Deseja encerrar a partida?');
@@ -1114,19 +1081,11 @@ export function GameProvider({ children }) {
       else {
         setAjusteFinalAtivo(true);
         showAlert('Cronômetro ficou em 00:00. Ajuste o placar se precisar e clique em ENCERRAR PARTIDA.');
-        pushLiveGame({
-          id: 1,
+        queueClockSync({
+          matchId,
           status: 'paused',
-          mode,
-          match_id: mode === 'tournament' ? currentMatchRef.current?.id : matchId,
-          match_no: mode === 'quick' ? quickMatchNumber : (currentMatchRef.current?.match_no || null),
-          quarter: quarterIndex + 1,
-          time_left: totalSeconds,
-          team_a: teamAName,
-          team_b: teamBName,
-          score_a: scoreA,
-          score_b: scoreB,
-          reset_at: null
+          timeLeft: 0,
+          quarter: 1
         });
       }
     }
@@ -1140,42 +1099,20 @@ export function GameProvider({ children }) {
         scoreA: Number(scoreARef.current || 0),
         scoreB: Number(scoreBRef.current || 0)
       });
-      let ensuredMatch = null;
-      if (mode === 'quick' && !matchId) {
-        ensuredMatch = await ensureQuickMatch(quickMatchNumber);
-      }
       const snapshotScoreA = Number(scoreARef.current || 0);
       const snapshotScoreB = Number(scoreBRef.current || 0);
-      const hasNonZeroScore = snapshotScoreA !== 0 || snapshotScoreB !== 0;
       const closingMatchNo = quickMatchNumber;
-      const closingMatchId = ensuredMatch?.id || matchId || matchIdRef.current || null;
+      const closingMatchId = matchId || matchIdRef.current || lastAppliedLiveRef.current?.match_id || null;
+      if (!closingMatchId) throw new Error('Partida ativa não encontrada.');
       const carryEntries = await fetchQuickEntriesForCarry(closingMatchId);
-
-      if (hasNonZeroScore) {
-        const savedMatchId = await saveQuickMatch(ensuredMatch?.id || null, {
-          scoreA: snapshotScoreA,
-          scoreB: snapshotScoreB,
-          basketsA: basketsARef.current,
-          basketsB: basketsBRef.current
-        });
-        logDebug('finishQuick.saved', { savedMatchId });
-        await trySendSummaryEmail(savedMatchId);
-      } else if (matchId) {
-        // 0x0 should not pollute history/results: discard the open quick match.
-        await deleteMatch(matchId);
-        logDebug('finishQuick.deletedZeroZero', { matchId });
-        setMatchId(null);
-        matchIdRef.current = null;
-        currentMatchRef.current = null;
+      const endedLive = await finishLiveMatch(closingMatchId);
+      if (endedLive) lastAppliedLiveRef.current = endedLive;
+      if (snapshotScoreA !== 0 || snapshotScoreB !== 0) {
+        logDebug('finishQuick.saved', { savedMatchId: closingMatchId });
+        await trySendSummaryEmail(closingMatchId);
+      } else {
+        logDebug('finishQuick.deletedZeroZero', { matchId: closingMatchId });
       }
-
-      await guardedUpdateLiveGame({
-        status: 'ended',
-        match_no: closingMatchNo,
-        time_left: 0,
-        score_a: snapshotScoreA,
-        score_b: snapshotScoreB
-      });
       await prepareNextQuick(false, closingMatchNo + 1, carryEntries);
       logDebug('finishQuick.nextPrepared', { nextNo: closingMatchNo + 1 });
     } catch (err) {
@@ -1190,7 +1127,7 @@ export function GameProvider({ children }) {
     try {
       const { data, error } = await supabase
         .from('player_entries')
-        .select('user_id,player_name,team_side')
+        .select('user_id,visitor_id,player_name,team_side')
         .eq('match_id', sourceMatchId);
       if (error) throw error;
       return data || [];
@@ -1206,7 +1143,9 @@ export function GameProvider({ children }) {
       const seen = new Set();
       const payload = entries
         .filter((entry) => {
-          const key = entry.user_id ? `user:${entry.user_id}` : `guest:${String(entry.player_name || '').trim().toLowerCase()}`;
+          const key = entry.user_id
+            ? `user:${entry.user_id}`
+            : (entry.visitor_id ? `visitor:${entry.visitor_id}` : `guest:${String(entry.player_name || '').trim().toLowerCase()}`);
           if (seen.has(key)) return false;
           seen.add(key);
           return true;
@@ -1214,6 +1153,7 @@ export function GameProvider({ children }) {
         .map((entry) => ({
           match_id: targetMatchId,
           user_id: entry.user_id || null,
+          visitor_id: entry.visitor_id || null,
           player_name: entry.player_name,
           team_side: entry.team_side,
           date_iso: targetDate
@@ -1233,34 +1173,18 @@ export function GameProvider({ children }) {
     setCurrentDurationSeconds(settings.quickDurationSeconds);
     setTotalSeconds(settings.quickDurationSeconds);
     resetCounters();
-    const dbNext = resetDay
-      ? 1
-      : await fetchNextMatchNo({ dateISO: getActiveDateISO(), mode: 'quick' });
-    const localNext = forcedNextNo || (quickMatchNumber + 1);
-    // When a match has just been finalized, trust the explicit n+1 to avoid
-    // jumping to n+2 if a temporary pending row was already observed.
-    const nextNo = resetDay ? 1 : (forcedNextNo || Math.max(localNext, dbNext));
+    const nextNo = resetDay ? 1 : (forcedNextNo || (quickMatchNumber + 1));
     const date = getActiveDateISO();
-    if (!resetDay && nextNo > 1) {
-      await settlePreviousPendingQuick(date, nextNo);
-    }
-    // Guarantee a fresh match_id per new quick match number.
-    await deletePendingQuickMatch(date, nextNo).catch(() => {});
-    setQuickMatchNumber(nextNo);
-    setMatchId(null);
-    matchIdRef.current = null;
-    currentMatchRef.current = null;
-    const nextMatch = await ensureQuickMatch(nextNo);
-    if (!nextMatch?.id) return;
-    await copyQuickEntriesToMatch(carryEntries, nextMatch.id, date);
-    guardedUpdateLiveGame({
-      status: 'paused',
-      match_id: nextMatch.id,
-      match_no: nextNo,
-      time_left: settings.quickDurationSeconds,
-      score_a: 0,
-      score_b: 0
+    const preparedLive = await prepareQuickGame({
+      dateISO: date,
+      teamA: quickTeamA,
+      teamB: quickTeamB,
+      durationSeconds: settings.quickDurationSeconds,
+      matchNo: nextNo
     });
+    if (!preparedLive?.match_id) throw new Error('Não foi possível preparar a próxima partida.');
+    await copyQuickEntriesToMatch(carryEntries, preparedLive.match_id, date);
+    applyLiveSnapshot(preparedLive);
   }
 
   async function saveQuickMatch(forcedMatchId = null, snapshot = null) {
@@ -1308,6 +1232,8 @@ export function GameProvider({ children }) {
   async function advanceQuarterOrFinish() {
     const match = currentMatchRef.current;
     if (!match) return;
+    setRunning(false);
+    setAjusteFinalAtivo(false);
 
     const regularQuarters = Number(match.quarters || currentMatchQuarters || 1);
     const isRegularQuarter = quarterIndex < regularQuarters;
@@ -1331,22 +1257,13 @@ export function GameProvider({ children }) {
       setCurrentDurationSeconds(overtimeSeconds);
       setTotalSeconds(overtimeSeconds);
       setAjusteFinalAtivo(false);
-      const nextLive = {
-        id: 1,
-        status: 'paused',
-        mode,
-        match_id: currentMatchRef.current?.id,
-        match_no: currentMatchRef.current?.match_no || null,
-        quarter: nextIndex + 1,
-        time_left: overtimeSeconds,
-        team_a: teamAName,
-        team_b: teamBName,
-        score_a: scoreARef.current,
-        score_b: scoreBRef.current,
-        reset_at: null
-      };
-      lastAppliedLiveRef.current = { ...(lastAppliedLiveRef.current || {}), ...nextLive };
-      pushLiveGame(nextLive);
+      const nextLive = await syncLiveClock({
+        matchId: currentMatchRef.current?.id,
+        status: 'ready',
+        timeLeft: overtimeSeconds,
+        quarter: nextIndex + 1
+      });
+      if (nextLive) lastAppliedLiveRef.current = nextLive;
       return;
     }
 
@@ -1356,22 +1273,13 @@ export function GameProvider({ children }) {
     setCurrentDurationSeconds(nextDur);
     setTotalSeconds(nextDur);
     setAjusteFinalAtivo(false);
-    const nextLive = {
-      id: 1,
-      status: 'paused',
-      mode,
-      match_id: mode === 'tournament' ? currentMatchRef.current?.id : matchId,
-      match_no: mode === 'quick' ? quickMatchNumber : (currentMatchRef.current?.match_no || null),
-      quarter: nextIndex + 1,
-      time_left: nextDur,
-      team_a: teamAName,
-      team_b: teamBName,
-      score_a: scoreARef.current,
-      score_b: scoreBRef.current,
-      reset_at: null
-    };
-    lastAppliedLiveRef.current = { ...(lastAppliedLiveRef.current || {}), ...nextLive };
-    pushLiveGame(nextLive);
+    const nextLive = await syncLiveClock({
+      matchId: currentMatchRef.current?.id,
+      status: 'ready',
+      timeLeft: nextDur,
+      quarter: nextIndex + 1
+    });
+    if (nextLive) lastAppliedLiveRef.current = nextLive;
   }
 
   function resetTimer() {
@@ -1379,37 +1287,19 @@ export function GameProvider({ children }) {
     setRunning(false);
     setAjusteFinalAtivo(false);
     setTotalSeconds(currentDurationSeconds);
-    pushLiveGame({
-      id: 1,
+    queueClockSync({
+      matchId: mode === 'tournament' ? currentMatchRef.current?.id : matchId,
       status: 'paused',
-      mode,
-      match_id: mode === 'tournament' ? currentMatchRef.current?.id : matchId,
-      match_no: mode === 'quick' ? quickMatchNumber : (currentMatchRef.current?.match_no || null),
-      quarter: quarterIndex + 1,
-      time_left: currentDurationSeconds,
-      team_a: teamAName,
-      team_b: teamBName,
-      score_a: scoreA,
-      score_b: scoreB,
-      reset_at: null
+      timeLeft: currentDurationSeconds,
+      quarter: mode === 'tournament' ? quarterIndex + 1 : 1
     });
   }
 
-  function endLiveGame() {
-    pushLiveGame({
-      id: 1,
-      status: 'ended',
-      mode,
-      match_id: mode === 'tournament' ? currentMatchRef.current?.id : matchId,
-      match_no: mode === 'quick' ? quickMatchNumber : (currentMatchRef.current?.match_no || null),
-      quarter: quarterIndex + 1,
-      time_left: 0,
-      team_a: teamAName,
-      team_b: teamBName,
-      score_a: scoreA,
-      score_b: scoreB,
-      reset_at: null
-    });
+  async function endLiveGame() {
+    const activeMatchId = lastAppliedLiveRef.current?.match_id || matchId || currentMatchRef.current?.id;
+    if (!activeMatchId || lastAppliedLiveRef.current?.status === 'ended') return;
+    const endedLive = await finishLiveMatch(activeMatchId);
+    if (endedLive) lastAppliedLiveRef.current = endedLive;
   }
 
   async function prepareNextTournamentMatch() {
@@ -1435,72 +1325,11 @@ export function GameProvider({ children }) {
     if (!match) return;
     const finalScoreA = Number(scoreARef.current ?? scoreA ?? 0);
     const finalScoreB = Number(scoreBRef.current ?? scoreB ?? 0);
-    const finalBasketsA = basketsARef.current || basketsA;
-    const finalBasketsB = basketsBRef.current || basketsB;
-
-    if (finalScoreA === 0 && finalScoreB === 0) {
-      try {
-        await deleteMatch(match.id);
-        pushLiveGame({
-          id: 1,
-          status: 'ended',
-          mode,
-          match_id: null,
-          match_no: mode === 'quick' ? quickMatchNumber : (currentMatchRef.current?.match_no || null),
-          quarter: quarterIndex + 1,
-          time_left: 0,
-          team_a: teamAName,
-          team_b: teamBName,
-          score_a: finalScoreA,
-          score_b: finalScoreB,
-          reset_at: null
-        });
-        if (!silent) showAlert('Partida 0x0 removida.');
-        const startedNext = await prepareNextTournamentMatch();
-        if (!startedNext && match.tournament_id) setTournamentSummaryTarget(match.tournament_id);
-        return startedNext;
-      } catch (err) {
-        setLastError(err);
-        showAlert(err.message || 'Erro ao remover partida 0x0.');
-      }
-      return false;
-    }
-
-    const totalC1 = Number(finalBasketsA.one || 0) + Number(finalBasketsB.one || 0);
-    const totalC2 = Number(finalBasketsA.two || 0) + Number(finalBasketsB.two || 0);
-    const totalC3 = Number(finalBasketsA.three || 0) + Number(finalBasketsB.three || 0);
 
     try {
-      await upsertMatchResult({
-        match_id: match.id,
-        score_a: finalScoreA,
-        score_b: finalScoreB,
-        baskets1: totalC1,
-        baskets2: totalC2,
-        baskets3: totalC3,
-        finished_at: new Date().toISOString()
-      });
-      await updateMatch(match.id, { status: 'done' });
-      await trySendSummaryEmail(match.id);
-
-      pushLiveGame({
-        id: 1,
-        status: 'ended',
-        mode,
-        match_id: mode === 'tournament' ? currentMatchRef.current?.id : matchId,
-        match_no: mode === 'quick' ? quickMatchNumber : (currentMatchRef.current?.match_no || null),
-        quarter: quarterIndex + 1,
-        time_left: 0,
-        team_a: teamAName,
-        team_b: teamBName,
-        score_a: finalScoreA,
-        score_b: finalScoreB,
-        reset_at: null
-      });
-
-      if (!silent) {
-        showAlert('Partida salva no Torneio!');
-      }
+      const endedLive = await finishLiveMatch(match.id);
+      if (endedLive) lastAppliedLiveRef.current = endedLive;
+      if (finalScoreA !== 0 || finalScoreB !== 0) await trySendSummaryEmail(match.id);
       const startedNext = await prepareNextTournamentMatch();
       if (!startedNext && match.tournament_id) setTournamentSummaryTarget(match.tournament_id);
       return startedNext;
@@ -1513,22 +1342,15 @@ export function GameProvider({ children }) {
 
   async function saveCurrentIfNeeded() {
     if (Number(scoreARef.current || 0) === 0 && Number(scoreBRef.current || 0) === 0) return;
-    if (mode === 'quick') {
-      try {
-        const ensuredMatch = matchId ? null : await ensureQuickMatch(quickMatchNumber);
-        const savedMatchId = await saveQuickMatch(ensuredMatch?.id || null, {
-          scoreA: Number(scoreARef.current || 0),
-          scoreB: Number(scoreBRef.current || 0),
-          basketsA: basketsARef.current,
-          basketsB: basketsBRef.current
-        });
-        await trySendSummaryEmail(savedMatchId);
-      } catch (err) {
-        setLastError(err);
-        showAlert(err.message || 'Erro ao salvar partida.');
-      }
-    } else {
-      await finishTournamentMatch(true);
+    try {
+      const activeMatchId = lastAppliedLiveRef.current?.match_id || matchId || currentMatchRef.current?.id;
+      if (!activeMatchId) throw new Error('Partida ativa não encontrada.');
+      const endedLive = await finishLiveMatch(activeMatchId);
+      if (endedLive) lastAppliedLiveRef.current = endedLive;
+      await trySendSummaryEmail(activeMatchId);
+    } catch (err) {
+      setLastError(err);
+      showAlert(err.message || 'Erro ao salvar partida.');
     }
   }
 
@@ -1554,8 +1376,9 @@ export function GameProvider({ children }) {
     const liveScoreA = numberOrFallback(live.score_a, 0);
     const liveScoreB = numberOrFallback(live.score_b, 0);
     const baseTimeLeft = numberOrFallback(live.time_left, settings.quickDurationSeconds);
+    const liveClockAnchor = live.started_at || live.updated_at;
     const elapsedSinceWrite = live.status === 'running'
-      ? Math.max(0, Math.floor((Date.now() - parseLiveTimestampMs(live.updated_at)) / 1000))
+      ? Math.max(0, Math.floor((Date.now() - parseLiveTimestampMs(liveClockAnchor)) / 1000))
       : 0;
     const restoredTimeLeft = Math.max(0, baseTimeLeft - elapsedSinceWrite);
     const matchDuration = numberOrFallback(
@@ -1572,8 +1395,8 @@ export function GameProvider({ children }) {
     const fallbackA = isQuick ? quickTeamA : (currentMatchRef.current?.team_a_name || currentMatchRef.current?.teamA || teamAName || 'TIME 1');
     const fallbackB = isQuick ? quickTeamB : (currentMatchRef.current?.team_b_name || currentMatchRef.current?.teamB || teamBName || 'TIME 2');
     // In quick mode, names are fixed and must never fallback to TIME 1/TIME 2.
-    setTeamAName(isQuick ? quickTeamA : (live.team_a || fallbackA));
-    setTeamBName(isQuick ? quickTeamB : (live.team_b || fallbackB));
+    setTeamAName(isQuick ? (live.team_a || quickTeamA) : (live.team_a || fallbackA));
+    setTeamBName(isQuick ? (live.team_b || quickTeamB) : (live.team_b || fallbackB));
     setScoreA(liveScoreA);
     setScoreB(liveScoreB);
     scoreARef.current = liveScoreA;
@@ -1582,6 +1405,7 @@ export function GameProvider({ children }) {
     setCurrentDurationSeconds(durationForPeriod);
     setMatchId(live.match_id || null);
     matchIdRef.current = live.match_id || null;
+    if (live.business_date) setDateISO(live.business_date);
     if (live.match_no != null) setQuickMatchNumber(Number(live.match_no));
     setAjusteFinalAtivo(false);
     setRunning(live.status === 'running');
@@ -1592,6 +1416,7 @@ export function GameProvider({ children }) {
 
   const value = useMemo(() => ({
     settings,
+    settingsReady,
     setSettings,
     dateISO,
     setDateISO,
@@ -1617,7 +1442,6 @@ export function GameProvider({ children }) {
     startTournamentMatch,
     play,
     pause,
-    addPoint,
     resetTimer,
     finishQuick,
     finishTournamentMatch,
@@ -1626,6 +1450,7 @@ export function GameProvider({ children }) {
     clearGameState,
     applyRemoteReset,
     applyLiveSnapshot,
+    acceptLiveMutation,
     saveCurrentIfNeeded,
     confirmState,
     askConfirm,
@@ -1642,6 +1467,7 @@ export function GameProvider({ children }) {
     clearDebugTrail
   }), [
     settings,
+    settingsReady,
     dateISO,
     mode,
     matchId,
@@ -1656,9 +1482,14 @@ export function GameProvider({ children }) {
     basketsA,
     basketsB,
     quickMatchNumber,
+    currentMatchQuarters,
+    overtimeCount,
+    currentTournamentId,
+    tournamentSummaryTarget,
     currentDurationSeconds,
     confirmState,
     alertState,
+    overtimeState,
     lastError,
     debugTrail,
     applyRemoteReset,

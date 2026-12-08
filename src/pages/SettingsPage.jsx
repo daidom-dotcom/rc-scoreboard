@@ -4,7 +4,7 @@ import { useGame } from '../contexts/GameContext';
 import ManageUsersPage from './ManageUsersPage';
 import RegisteredMatchesPage from './RegisteredMatchesPage';
 import { supabase } from '../lib/supabase';
-import { upsertAppSettings } from '../lib/api';
+import { deleteDayActivity, upsertAppSettings } from '../lib/api';
 import { sanitizeSettings } from '../utils/storage';
 import { todayISOInSaoPaulo } from '../utils/time';
 
@@ -92,7 +92,7 @@ export default function SettingsPage() {
       if (liveError) throw liveError;
       const canRefreshPendingQuick = !!live
         && live.mode === 'quick'
-        && live.status === 'paused'
+        && live.status === 'ready'
         && Number(live.score_a || 0) === 0
         && Number(live.score_b || 0) === 0;
       if (canRefreshPendingQuick) {
@@ -132,49 +132,7 @@ export default function SettingsPage() {
     if (!ok) return;
     try {
       const dayISO = todayISOInSaoPaulo();
-      const startUtc = new Date(`${dayISO}T00:00:00-03:00`).toISOString();
-      const endUtc = new Date(`${dayISO}T23:59:59-03:00`).toISOString();
-
-      const attendanceByDate = await supabase.from('daily_attendance').delete().eq('date_iso', dayISO);
-      if (attendanceByDate.error) throw attendanceByDate.error;
-      const visitorsByDate = await supabase.from('daily_visitors').delete().eq('date_iso', dayISO);
-      if (visitorsByDate.error && !String(visitorsByDate.error.message || '').includes('daily_visitors')) throw visitorsByDate.error;
-      const attendanceByTimestamp = await supabase
-        .from('daily_attendance')
-        .delete()
-        .gte('checked_at', startUtc)
-        .lte('checked_at', endUtc);
-      if (attendanceByTimestamp.error) throw attendanceByTimestamp.error;
-
-      const entriesDelete = await supabase.from('player_entries').delete().eq('date_iso', dayISO);
-      if (entriesDelete.error) throw entriesDelete.error;
-
-      const { data: matchRows, error: matchesReadError } = await supabase.from('matches').select('id').eq('date_iso', dayISO);
-      if (matchesReadError) throw matchesReadError;
-      const ids = (matchRows || []).map((m) => m.id);
-      if (ids.length) {
-        const basketDelete = await supabase.from('basket_events').delete().in('match_id', ids);
-        if (basketDelete.error) throw basketDelete.error;
-        const resultDelete = await supabase.from('match_results').delete().in('match_id', ids);
-        if (resultDelete.error) throw resultDelete.error;
-      }
-      const matchesDelete = await supabase.from('matches').delete().eq('date_iso', dayISO);
-      if (matchesDelete.error) throw matchesDelete.error;
-      const liveReset = await supabase.from('live_game').upsert({
-        id: 1,
-        status: 'ended',
-        mode: 'quick',
-        match_id: null,
-        match_no: null,
-        quarter: 1,
-        time_left: 0,
-        team_a: '',
-        team_b: '',
-        score_a: 0,
-        score_b: 0,
-        reset_at: new Date().toISOString()
-      });
-      if (liveReset.error) throw liveReset.error;
+      await deleteDayActivity(dayISO);
       applyRemoteReset();
       showAlert('Dia resetado.');
     } catch (err) {

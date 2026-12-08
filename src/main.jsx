@@ -31,7 +31,14 @@ ReactDOM.createRoot(document.getElementById('root')).render(
               <Route path="/reset-password" element={<ResetPasswordPage />} />
               <Route path="/presence" element={<PresencePage />} />
               <Route path="/checkin" element={<CheckInPage />} />
-              <Route path="/tournament" element={<TournamentPage />} />
+              <Route
+                path="/tournament"
+                element={
+                  <ProtectedRoute>
+                    <TournamentPage />
+                  </ProtectedRoute>
+                }
+              />
               <Route path="/game" element={<GamePage />} />
               <Route path="/history" element={<HistoryPage />} />
               <Route path="/tabuleiro" element={<BoardPage />} />

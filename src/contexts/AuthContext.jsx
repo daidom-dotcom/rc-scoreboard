@@ -1,12 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { supabase } from '../lib/supabase';
 
 const PROFILE_CACHE_KEY = 'rc-scoreboard-profile-cache';
-const FORCED_MASTER_EMAILS = new Set(['claudioemerenciano@hotmail.com']);
-
-function isForcedMasterEmail(email) {
-  return FORCED_MASTER_EMAILS.has(String(email || '').trim().toLowerCase());
-}
-import { supabase } from '../lib/supabase';
 
 const AuthContext = createContext(null);
 
@@ -208,16 +203,14 @@ export function AuthProvider({ children }) {
     }
   }, [profile?.is_active]);
 
-  const forcedMaster = isForcedMasterEmail(session?.user?.email);
-
   const value = useMemo(() => ({
     session,
     loading,
     user: session?.user || null,
     profile,
-    role: forcedMaster ? 'master' : (profile?.role || 'observer'),
-    isMaster: forcedMaster || (profile?.role === 'master' && profile?.is_active !== false),
-    isScoreboard: !forcedMaster && profile?.role === 'scoreboard' && profile?.is_active !== false,
+    role: profile?.role || 'observer',
+    isMaster: profile?.role === 'master' && profile?.is_active !== false,
+    isScoreboard: profile?.role === 'scoreboard' && profile?.is_active !== false,
     signIn: async (email, password) => {
       const normalizedEmail = String(email || '').trim().toLowerCase();
       const { data, error } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
@@ -257,7 +250,7 @@ export function AuthProvider({ children }) {
       if (error) throw error;
     },
     authDebug
-  }), [session, loading, profile, authDebug, forcedMaster]);
+  }), [session, loading, profile, authDebug]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

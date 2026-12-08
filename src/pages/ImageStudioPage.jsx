@@ -97,7 +97,7 @@ async function fetchDayPlayersSummary(dateISO, matches) {
     ? await supabase.from('player_entries').select('match_id,user_id,player_name').in('match_id', matchIds)
     : { data: [] };
   const { data: basketRows } = matchIds.length
-    ? await supabase.from('basket_events').select('match_id,player_name,points').in('match_id', matchIds)
+    ? await supabase.from('basket_events').select('match_id,player_name,points,player_user_id,visitor_id').in('match_id', matchIds)
     : { data: [] };
   const { data: attendanceRows } = await supabase
     .from('daily_attendance')
@@ -111,6 +111,7 @@ async function fetchDayPlayersSummary(dateISO, matches) {
   const userIds = [...new Set([
     ...(entryRows || []).map((row) => row.user_id).filter(Boolean),
     ...(attendanceRows || []).map((row) => row.user_id).filter(Boolean),
+    ...(basketRows || []).map((row) => row.player_user_id).filter(Boolean),
   ])];
   const { data: profiles } = userIds.length
     ? await supabase.from('profiles').select('id,full_name,nickname,email').in('id', userIds)
@@ -141,7 +142,8 @@ async function fetchDayPlayersSummary(dateISO, matches) {
   (basketRows || []).forEach((row) => {
     const rawName = String(row.player_name || '').trim();
     const aliasKey = rawName.toLowerCase();
-    const display = aliases.get(aliasKey)
+    const display = profileById.get(row.player_user_id)
+      || aliases.get(aliasKey)
       || aliases.get(rawName.split(/\s+/)[0]?.toLowerCase() || '')
       || preferredDisplayName(rawName || 'Outros');
     const current = summary.get(display) || { name: display, baskets: 0, points: 0 };

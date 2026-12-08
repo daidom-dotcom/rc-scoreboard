@@ -12,6 +12,7 @@ export default function HomePage() {
     dateISO,
     setDateISO,
     startQuick,
+    settingsReady,
     showAlert,
   } = useGame();
   const navigate = useNavigate();
@@ -37,8 +38,8 @@ export default function HomePage() {
       return;
     }
     try {
-      await startQuick();
-      navigate('/game');
+      const prepared = await startQuick();
+      if (prepared) navigate('/game');
     } catch (err) {
       showAlert(err.message || 'Erro ao preparar a partida rápida.');
     }
@@ -95,7 +96,7 @@ export default function HomePage() {
         {canEdit ? (
           <>
             <button className="btn-controle" onClick={handleTournament}>Modo Torneio</button>
-            <button className="btn-controle" onClick={handleQuick}>Início Rápido</button>
+            <button className="btn-controle" onClick={handleQuick} disabled={!settingsReady}>Início Rápido</button>
           </>
         ) : null}
       </div>

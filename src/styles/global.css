@@ -327,7 +327,34 @@ select {
 .users-empty { opacity: .75; padding: 8px 4px; }
 .users-filters { display: flex; gap: 14px; align-items: center; margin: 8px 0 6px; }
 .users-filters label { display: flex; gap: 8px; align-items: center; font-weight: 900; }
-.checkin-table .users-row { grid-template-columns: 1fr 1fr 90px; }
+.checkin-table .users-row { grid-template-columns: 1.5fr 1fr; }
+.my-basket-summary {
+  margin: 10px 0 16px;
+  padding: 14px;
+  border: 1px solid rgba(200,255,25,.42);
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(200,255,25,.11), rgba(0,0,0,.18) 55%);
+}
+.my-basket-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.my-basket-summary-title { font-size: 13px; font-weight: 900; text-transform: uppercase; }
+.my-basket-summary-total { margin-top: 4px; font-size: 20px; font-weight: 1000; }
+.my-basket-summary-types { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.my-basket-summary-types span {
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: rgba(200,255,25,.1);
+  font-size: 12px;
+  font-weight: 800;
+}
+.my-basket-art-btn { flex: 0 0 auto; min-width: 118px; }
+.my-basket-image-modal { width: min(520px, calc(100vw - 24px)); }
+.my-basket-image-preview { display: block; width: min(100%, 390px); max-height: 64vh; object-fit: contain; margin: 0 auto; border-radius: 12px; }
+.my-basket-image-help { margin-top: 8px; text-align: center; font-size: 11px; }
 .cell-label { display: none; }
 .registered-date-block {
   margin-top: 10px;
@@ -1277,6 +1304,10 @@ select {
 @media (max-width: 520px) {
   .game-head { flex-wrap: wrap; }
   #controlesJogos { flex-direction: row; justify-content: center; align-items: center; width: 100%; }
+  .my-basket-summary-head { align-items: stretch; flex-direction: column; }
+  .my-basket-art-btn { width: 100%; }
+  .my-basket-summary-types { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .my-basket-summary-types span { text-align: center; padding: 6px 4px; font-size: 10px; }
 }
 
 .sound-panel { max-width: 760px; }
