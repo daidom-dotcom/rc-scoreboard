@@ -412,18 +412,18 @@ export default function CheckInPage() {
     const headerHeight = 34;
     const rowHeight = Math.max(12, Math.min(40, Math.floor((availableHeight - headerHeight) / Math.max(1, dateEntries.length))));
     const fontSize = Math.max(9, Math.min(21, rowHeight - 7));
-    const columns = { match: 105, score: 385, points: 680, baskets: 825, minutes: 965 };
+    const columns = { match: 100, score: 370, points: 655, baskets: 805, minutes: 950 };
 
     ctx.fillStyle = 'rgba(200,255,25,.12)';
     ctx.fillRect(65, topY - 25, 950, headerHeight);
     ctx.fillStyle = LIME;
-    ctx.font = '900 16px Arial, sans-serif';
+    ctx.font = '900 14px Arial, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('PARTIDA', columns.match, topY - 3);
     ctx.fillText('PLACAR', columns.score, topY - 3);
     ctx.fillText(`PONTOS (${totals.points})`, columns.points, topY - 3);
     ctx.fillText('1 / 2 / 3', columns.baskets, topY - 3);
-    ctx.fillText(`MINUTOS (${totals.minutes})`, columns.minutes, topY - 3);
+    ctx.fillText(`MIN (${totals.minutes})`, columns.minutes, topY - 3);
 
     dateEntries.forEach((entry, index) => {
       const match = entry.matches;
