@@ -429,9 +429,9 @@ select {
   color: inherit;
   font: inherit;
 }
-.monthly-progress-table tbody button { flex-direction: column; line-height: 1; }
+.monthly-progress-table tbody button { flex-direction: row; gap: 1px; line-height: 1; }
 .monthly-progress-table tbody button span { font-weight: 900; }
-.monthly-progress-table tbody button small { font-size: 6px; line-height: .7; }
+.monthly-progress-table tbody button small { flex: 0 0 auto; font-size: 6px; line-height: 1; }
 .monthly-progress-table .up { color: #86ff75; }
 .monthly-progress-table .down { color: #ff766f; }
 .monthly-progress-table .same { color: rgba(255,255,255,.3); }
@@ -518,6 +518,42 @@ select {
 }
 .my-match-baskets strong { color: var(--verde); }
 .my-day-art { display: block; margin: 12px auto 0; }
+.my-day-match-table {
+  width: 100%;
+  margin-top: 10px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  color: #fff;
+}
+.my-day-match-table th,
+.my-day-match-table td {
+  padding: 7px 4px;
+  border-bottom: 1px solid rgba(200,255,25,.14);
+  text-align: center;
+  font-size: 9px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.my-day-match-table th {
+  color: var(--verde);
+  font-size: 8px;
+  font-weight: 900;
+  vertical-align: bottom;
+}
+.my-day-match-table th:nth-child(1),
+.my-day-match-table td:nth-child(1) { width: 13%; }
+.my-day-match-table th:nth-child(2),
+.my-day-match-table td:nth-child(2) { width: 39%; }
+.my-day-match-table th:nth-child(n+3),
+.my-day-match-table td:nth-child(n+3) { width: 9.6%; }
+.my-day-match-table tbody tr:last-child td { border-bottom: 0; }
+.my-day-match-table td:first-child strong { display: block; }
+.my-table-result { display: block; margin-top: 3px; font-size: 6px; font-weight: 900; text-transform: uppercase; }
+.my-table-result.win { color: #86ff75; }
+.my-table-result.loss { color: #ff8b85; }
+.my-table-result.draw,
+.my-table-result.pending { color: rgba(255,255,255,.55); }
+.my-table-score strong { color: var(--verde); }
 .cell-label { display: none; }
 .registered-date-block {
   margin-top: 10px;
@@ -1481,6 +1517,11 @@ select {
   .monthly-progress-table thead th { height: 27px; font-size: 7px; }
   .monthly-progress-table tbody button small { font-size: 5px; }
   .my-date-card > summary { padding-inline: 10px; }
+  .my-date-content { padding-inline: 4px; }
+  .my-day-match-table th,
+  .my-day-match-table td { padding: 6px 2px; font-size: 7px; }
+  .my-day-match-table th { font-size: 6px; }
+  .my-table-result { font-size: 5px; }
 }
 
 .sound-panel { max-width: 760px; }

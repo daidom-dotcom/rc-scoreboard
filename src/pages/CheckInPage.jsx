@@ -6,7 +6,7 @@ import { formatDateBR, todayISOInSaoPaulo } from '../utils/time';
 import { preferredDisplayName } from '../utils/names';
 
 const IMAGE_WIDTH = 1080;
-const IMAGE_HEIGHT = 1350;
+const IMAGE_HEIGHT = 1920;
 const LIME = '#c8ff19';
 const MONTHS = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 const EMPTY_STATS = Object.freeze({ games: 0, minutes: 0, baskets: 0, points: 0, one: 0, two: 0, three: 0 });
@@ -315,31 +315,31 @@ export default function CheckInPage() {
     ctx.restore();
     try {
       const logo = await loadCanvasImage('/logo.png');
-      ctx.drawImage(logo, 450, 55, 180, 180);
+      ctx.drawImage(logo, 420, 70, 240, 240);
     } catch {
       // The image remains usable if the logo is unavailable.
     }
     ctx.textAlign = 'center';
     ctx.fillStyle = LIME;
     ctx.font = '900 40px Arial, sans-serif';
-    ctx.fillText(title, IMAGE_WIDTH / 2, 285);
+    ctx.fillText(title, IMAGE_WIDTH / 2, 370);
     fitCanvasText(ctx, playerName, 900, 72);
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(playerName, IMAGE_WIDTH / 2, 375);
+    ctx.fillText(playerName, IMAGE_WIDTH / 2, 465);
     ctx.fillStyle = '#aeb6a8';
     ctx.font = '700 30px Arial, sans-serif';
-    ctx.fillText(subtitle, IMAGE_WIDTH / 2, 425);
+    ctx.fillText(subtitle, IMAGE_WIDTH / 2, 525);
     return { canvas, ctx };
   }
 
-  function drawStats(ctx, stats, topY = 485) {
+  function drawStats(ctx, stats, topY = 610) {
     drawRoundedCard(ctx, 80, topY, 920, 260, 38, 'rgba(0,0,0,.72)', 'rgba(200,255,25,.55)');
     ctx.fillStyle = LIME;
     ctx.font = '1000 136px Arial, sans-serif';
     ctx.fillText(String(stats.points), IMAGE_WIDTH / 2, topY + 150);
     ctx.fillStyle = '#ffffff';
     ctx.font = '900 34px Arial, sans-serif';
-    ctx.fillText(`${stats.baskets} CESTAS · ${stats.points} PONTOS`, IMAGE_WIDTH / 2, topY + 210);
+    ctx.fillText(`PONTOS EM ${stats.baskets} CESTA${stats.baskets === 1 ? '' : 'S'}`, IMAGE_WIDTH / 2, topY + 210);
     [
       { value: stats.one, label: 'DE 1 PONTO' },
       { value: stats.two, label: 'DE 2 PONTOS' },
@@ -364,10 +364,10 @@ export default function CheckInPage() {
       drawStats(ctx, stats);
       ctx.fillStyle = '#ffffff';
       ctx.font = '800 30px Arial, sans-serif';
-      ctx.fillText(`${stats.games} jogo${stats.games === 1 ? '' : 's'} · ${stats.minutes} minutos`, IMAGE_WIDTH / 2, 1070);
+      ctx.fillText(`${stats.games} jogo${stats.games === 1 ? '' : 's'} · ${stats.minutes} minutos`, IMAGE_WIDTH / 2, 1390);
       ctx.fillStyle = LIME;
       ctx.font = '900 28px Arial, sans-serif';
-      ctx.fillText('RACHÃO DOS CRIAS', IMAGE_WIDTH / 2, 1250);
+      ctx.fillText('RACHÃO DOS CRIAS', IMAGE_WIDTH / 2, 1780);
       setImageSrc(canvas.toDataURL('image/png'));
       setImageOpen(true);
     } catch (err) {
@@ -381,20 +381,20 @@ export default function CheckInPage() {
     setGeneratingImage(true);
     try {
       const { canvas, ctx } = await prepareCanvas(`RETROSPECTIVA ${selectedYear}`, 'Minha temporada');
-      drawStats(ctx, yearStats, 465);
+      drawStats(ctx, yearStats, 610);
       ctx.textAlign = 'left';
       ctx.fillStyle = '#ffffff';
       ctx.font = '800 29px Arial, sans-serif';
-      ctx.fillText(`${yearStats.games} jogos · aproximadamente ${yearStats.minutes} minutos`, 115, 1055);
-      ctx.fillText(`Cestinha em ${topScorerGames} jogo${topScorerGames === 1 ? '' : 's'}`, 115, 1110);
+      ctx.fillText(`${yearStats.games} jogos · aproximadamente ${yearStats.minutes} minutos`, 115, 1390);
+      ctx.fillText(`Cestinha em ${topScorerGames} jogo${topScorerGames === 1 ? '' : 's'}`, 115, 1450);
       ctx.fillStyle = LIME;
       const bestText = bestDay
         ? `Melhor pontuação: ${formatDateBR(bestDay.dateISO)} · ${bestDay.points} pontos`
         : 'Melhor pontuação: —';
-      ctx.fillText(bestText, 115, 1165);
+      ctx.fillText(bestText, 115, 1510);
       ctx.textAlign = 'center';
       ctx.font = '900 28px Arial, sans-serif';
-      ctx.fillText('RACHÃO DOS CRIAS', IMAGE_WIDTH / 2, 1260);
+      ctx.fillText('RACHÃO DOS CRIAS', IMAGE_WIDTH / 2, 1780);
       setImageSrc(canvas.toDataURL('image/png'));
       setImageOpen(true);
     } catch (err) {
@@ -516,41 +516,44 @@ export default function CheckInPage() {
                   <span>{dayStats.games} jogos · {dayStats.points} pts</span>
                 </summary>
                 <div className="my-date-content">
-                  <div className="my-date-stats">
-                    <span><strong>{dayStats.baskets}</strong> cestas</span>
-                    <span><strong>{dayStats.one}</strong> de 1</span>
-                    <span><strong>{dayStats.two}</strong> de 2</span>
-                    <span><strong>{dayStats.three}</strong> de 3</span>
-                    <span><strong>{dayStats.minutes}</strong> min</span>
-                  </div>
-                  <div className="my-match-list">
-                    {dateEntries.map((entry) => {
-                      const match = entry.matches;
-                      const result = resultForMatch(match, entry.team_side);
-                      const stats = basketsByMatch.get(entry.match_id) || EMPTY_STATS;
-                      const teamName = entry.team_side === 'A' ? match.team_a_name : match.team_b_name;
-                      return (
-                        <article className="my-match-card" key={entry.id}>
-                          <div className="my-match-card-head">
-                            <strong>{matchLabel(match)}</strong>
-                            <span className={`my-result-badge ${result.className}`}>{result.label}</span>
-                          </div>
-                          <div className="my-match-score">
-                            <span className={entry.team_side === 'A' ? 'mine' : ''}>{match.team_a_name} <strong>{result.scoreA}</strong></span>
-                            <small>×</small>
-                            <span className={entry.team_side === 'B' ? 'mine' : ''}><strong>{result.scoreB}</strong> {match.team_b_name}</span>
-                          </div>
-                          <div className="my-match-team">Você jogou por <strong>{teamName}</strong></div>
-                          <div className="my-match-baskets">
-                            <span>{stats.one}× 1 pt</span>
-                            <span>{stats.two}× 2 pts</span>
-                            <span>{stats.three}× 3 pts</span>
-                            <strong>{stats.points} pontos</strong>
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
+                  <table className="my-day-match-table">
+                    <thead>
+                      <tr>
+                        <th>Partida ({dayStats.games})</th>
+                        <th>Placar</th>
+                        <th>Pontos ({dayStats.points})</th>
+                        <th>1 pt ({dayStats.one})</th>
+                        <th>2 pts ({dayStats.two})</th>
+                        <th>3 pts ({dayStats.three})</th>
+                        <th>Min. ({dayStats.minutes})</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dateEntries.map((entry) => {
+                        const match = entry.matches;
+                        const result = resultForMatch(match, entry.team_side);
+                        const stats = basketsByMatch.get(entry.match_id) || EMPTY_STATS;
+                        return (
+                          <tr key={entry.id}>
+                            <td>
+                              <strong>{matchLabel(match)}</strong>
+                              <small className={`my-table-result ${result.className}`}>{result.label}</small>
+                            </td>
+                            <td className="my-table-score">
+                              {entry.team_side === 'A' ? <strong>{match.team_a_name}</strong> : match.team_a_name}
+                              {' '}{result.scoreA} × {result.scoreB}{' '}
+                              {entry.team_side === 'B' ? <strong>{match.team_b_name}</strong> : match.team_b_name}
+                            </td>
+                            <td><strong>{stats.points}</strong></td>
+                            <td>{stats.one}</td>
+                            <td>{stats.two}</td>
+                            <td>{stats.three}</td>
+                            <td>{matchDurationMinutes(match)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                   <button className="btn-outline my-day-art" onClick={() => generateDayImage(dateISO, dateEntries)} disabled={generatingImage}>
                     Gerar imagem do dia
                   </button>
