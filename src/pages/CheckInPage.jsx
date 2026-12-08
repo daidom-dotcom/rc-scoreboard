@@ -3,7 +3,6 @@ import { useGame } from '../contexts/GameContext';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { formatDateBR, todayISOInSaoPaulo } from '../utils/time';
-import { preferredDisplayName } from '../utils/names';
 
 const IMAGE_WIDTH = 1080;
 const IMAGE_HEIGHT = 1920;
@@ -115,17 +114,39 @@ export default function CheckInPage() {
   const [entries, setEntries] = useState([]);
   const [basketEvents, setBasketEvents] = useState([]);
   const [allMatchBaskets, setAllMatchBaskets] = useState([]);
+  const [resolvedPlayerName, setResolvedPlayerName] = useState('');
   const [loading, setLoading] = useState(false);
   const [imageSrc, setImageSrc] = useState('');
   const [imageOpen, setImageOpen] = useState(false);
   const [generatingImage, setGeneratingImage] = useState(false);
   const canvasRef = useRef(null);
 
-  const playerName = useMemo(() => preferredDisplayName({
-    nickname: profile?.nickname,
-    full_name: profile?.full_name,
-    email: user?.email
-  }) || 'Jogador', [profile?.nickname, profile?.full_name, user?.email]);
+  const playerName = useMemo(() => {
+    if (resolvedPlayerName) return resolvedPlayerName;
+    const nickname = String(profile?.nickname || '').trim();
+    if (nickname) return nickname;
+    return String(profile?.full_name || '').trim().split(/\s+/)[0] || 'Jogador';
+  }, [resolvedPlayerName, profile?.nickname, profile?.full_name]);
+
+  useEffect(() => {
+    let active = true;
+    async function loadPlayerName() {
+      if (!user?.id) return;
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('nickname,full_name')
+        .eq('id', user.id)
+        .maybeSingle();
+      if (!active || error) return;
+      const nickname = String(data?.nickname || '').trim();
+      const firstName = String(data?.full_name || '').trim().split(/\s+/)[0] || '';
+      setResolvedPlayerName(nickname || firstName || 'Jogador');
+    }
+    loadPlayerName();
+    return () => {
+      active = false;
+    };
+  }, [user?.id]);
 
   useEffect(() => {
     setSelectedMonth(null);
@@ -315,24 +336,25 @@ export default function CheckInPage() {
     ctx.restore();
     try {
       const logo = await loadCanvasImage('/logo.png');
-      ctx.drawImage(logo, 420, 70, 240, 240);
+      const logoSize = 720;
+      ctx.drawImage(logo, (IMAGE_WIDTH - logoSize) / 2, -20, logoSize, logoSize);
     } catch {
       // The image remains usable if the logo is unavailable.
     }
     ctx.textAlign = 'center';
     ctx.fillStyle = LIME;
     ctx.font = '900 40px Arial, sans-serif';
-    ctx.fillText(title, IMAGE_WIDTH / 2, 370);
+    ctx.fillText(title, IMAGE_WIDTH / 2, 720);
     fitCanvasText(ctx, playerName, 900, 72);
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(playerName, IMAGE_WIDTH / 2, 465);
+    ctx.fillText(playerName, IMAGE_WIDTH / 2, 810);
     ctx.fillStyle = '#aeb6a8';
     ctx.font = '700 30px Arial, sans-serif';
-    ctx.fillText(subtitle, IMAGE_WIDTH / 2, 525);
+    ctx.fillText(subtitle, IMAGE_WIDTH / 2, 865);
     return { canvas, ctx };
   }
 
-  function drawStats(ctx, stats, topY = 610) {
+  function drawStats(ctx, stats, topY = 920) {
     drawRoundedCard(ctx, 80, topY, 920, 260, 38, 'rgba(0,0,0,.72)', 'rgba(200,255,25,.55)');
     ctx.fillStyle = LIME;
     ctx.font = '1000 136px Arial, sans-serif';
@@ -356,18 +378,85 @@ export default function CheckInPage() {
     });
   }
 
+  function drawCenteredSegments(ctx, segments, centerX, y, initialFontSize, maxWidth = 470) {
+    let fontSize = initialFontSize;
+    let measured = [];
+    do {
+      measured = segments.map((segment) => {
+        ctx.font = `${segment.bold ? '900' : '700'} ${fontSize}px Arial, sans-serif`;
+        return { ...segment, width: ctx.measureText(segment.text).width };
+      });
+      if (measured.reduce((sum, segment) => sum + segment.width, 0) <= maxWidth) break;
+      fontSize -= 1;
+    } while (fontSize > 9);
+    let x = centerX - measured.reduce((sum, segment) => sum + segment.width, 0) / 2;
+    measured.forEach((segment) => {
+      ctx.font = `${segment.bold ? '900' : '700'} ${fontSize}px Arial, sans-serif`;
+      ctx.fillStyle = segment.bold ? LIME : '#ffffff';
+      ctx.textAlign = 'left';
+      ctx.fillText(segment.text, x, y);
+      x += segment.width;
+    });
+    ctx.textAlign = 'center';
+  }
+
+  function drawDayMatches(ctx, dateEntries, topY = 1490) {
+    const availableHeight = 290;
+    const headerHeight = 34;
+    const rowHeight = Math.max(12, Math.min(40, Math.floor((availableHeight - headerHeight) / Math.max(1, dateEntries.length))));
+    const fontSize = Math.max(9, Math.min(21, rowHeight - 7));
+    const columns = { match: 105, score: 385, points: 680, baskets: 825, minutes: 965 };
+
+    ctx.fillStyle = 'rgba(200,255,25,.12)';
+    ctx.fillRect(65, topY - 25, 950, headerHeight);
+    ctx.fillStyle = LIME;
+    ctx.font = '900 16px Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('PARTIDA', columns.match, topY - 3);
+    ctx.fillText('PLACAR', columns.score, topY - 3);
+    ctx.fillText('PONTOS', columns.points, topY - 3);
+    ctx.fillText('1 / 2 / 3', columns.baskets, topY - 3);
+    ctx.fillText('MIN.', columns.minutes, topY - 3);
+
+    dateEntries.forEach((entry, index) => {
+      const match = entry.matches;
+      const result = resultForMatch(match, entry.team_side);
+      const stats = basketsByMatch.get(entry.match_id) || EMPTY_STATS;
+      const y = topY + headerHeight + index * rowHeight;
+      ctx.strokeStyle = 'rgba(200,255,25,.15)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(65, y - rowHeight + 8);
+      ctx.lineTo(1015, y - rowHeight + 8);
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `900 ${fontSize}px Arial, sans-serif`;
+      ctx.fillText(match?.mode === 'tournament' ? `J${match?.match_no || '-'}` : `P${match?.match_no || '-'}`, columns.match, y);
+      drawCenteredSegments(ctx, [
+        { text: `${match?.team_a_name || 'Time A'} `, bold: entry.team_side === 'A' },
+        { text: `${result.scoreA} × ${result.scoreB} `, bold: false },
+        { text: match?.team_b_name || 'Time B', bold: entry.team_side === 'B' }
+      ], columns.score, y, fontSize);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `900 ${fontSize}px Arial, sans-serif`;
+      ctx.fillText(String(stats.points), columns.points, y);
+      ctx.font = `700 ${fontSize}px Arial, sans-serif`;
+      ctx.fillText(`${stats.one} / ${stats.two} / ${stats.three}`, columns.baskets, y);
+      ctx.fillText(String(matchDurationMinutes(match)), columns.minutes, y);
+    });
+  }
+
   async function generateDayImage(dateISO, dateEntries) {
     setGeneratingImage(true);
     try {
       const stats = statsForEntries(dateEntries);
       const { canvas, ctx } = await prepareCanvas('MEU RACHÃO', formatDateBR(dateISO));
-      drawStats(ctx, stats);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '800 30px Arial, sans-serif';
-      ctx.fillText(`${stats.games} jogo${stats.games === 1 ? '' : 's'} · ${stats.minutes} minutos`, IMAGE_WIDTH / 2, 1390);
+      drawStats(ctx, stats, 920);
+      drawDayMatches(ctx, dateEntries, 1490);
       ctx.fillStyle = LIME;
       ctx.font = '900 28px Arial, sans-serif';
-      ctx.fillText('RACHÃO DOS CRIAS', IMAGE_WIDTH / 2, 1780);
+      ctx.fillText('RACHÃO DOS CRIAS', IMAGE_WIDTH / 2, 1840);
       setImageSrc(canvas.toDataURL('image/png'));
       setImageOpen(true);
     } catch (err) {
@@ -381,20 +470,20 @@ export default function CheckInPage() {
     setGeneratingImage(true);
     try {
       const { canvas, ctx } = await prepareCanvas(`RETROSPECTIVA ${selectedYear}`, 'Minha temporada');
-      drawStats(ctx, yearStats, 610);
+      drawStats(ctx, yearStats, 920);
       ctx.textAlign = 'left';
       ctx.fillStyle = '#ffffff';
       ctx.font = '800 29px Arial, sans-serif';
-      ctx.fillText(`${yearStats.games} jogos · aproximadamente ${yearStats.minutes} minutos`, 115, 1390);
-      ctx.fillText(`Cestinha em ${topScorerGames} jogo${topScorerGames === 1 ? '' : 's'}`, 115, 1450);
+      ctx.fillText(`${yearStats.games} jogos · aproximadamente ${yearStats.minutes} minutos`, 115, 1515);
+      ctx.fillText(`Cestinha em ${topScorerGames} jogo${topScorerGames === 1 ? '' : 's'}`, 115, 1575);
       ctx.fillStyle = LIME;
       const bestText = bestDay
         ? `Melhor pontuação: ${formatDateBR(bestDay.dateISO)} · ${bestDay.points} pontos`
         : 'Melhor pontuação: —';
-      ctx.fillText(bestText, 115, 1510);
+      ctx.fillText(bestText, 115, 1635);
       ctx.textAlign = 'center';
       ctx.font = '900 28px Arial, sans-serif';
-      ctx.fillText('RACHÃO DOS CRIAS', IMAGE_WIDTH / 2, 1780);
+      ctx.fillText('RACHÃO DOS CRIAS', IMAGE_WIDTH / 2, 1840);
       setImageSrc(canvas.toDataURL('image/png'));
       setImageOpen(true);
     } catch (err) {
@@ -567,7 +656,6 @@ export default function CheckInPage() {
       {imageOpen ? (
         <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Imagem do meu progresso">
           <div className="modal my-basket-image-modal">
-            <div className="modal-title">Meu progresso</div>
             <img className="my-basket-image-preview" src={imageSrc} alt="Resumo compartilhável do meu progresso" />
             <div className="muted my-basket-image-help">No celular, use Compartilhar / salvar ou toque e segure a imagem.</div>
             <div className="actions">
