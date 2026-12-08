@@ -312,7 +312,14 @@ export default function CheckInPage() {
     }, 0);
   }, [allMatchBaskets, basketsByMatch, entries]);
 
-  async function prepareCanvas(title, subtitle) {
+  async function prepareCanvas(title, subtitle, options = {}) {
+    const {
+      logoSize = 720,
+      logoY = -20,
+      titleY = 720,
+      playerY = 810,
+      subtitleY = 865
+    } = options;
     const canvas = canvasRef.current;
     const ctx = canvas.getContext('2d');
     canvas.width = IMAGE_WIDTH;
@@ -336,21 +343,20 @@ export default function CheckInPage() {
     ctx.restore();
     try {
       const logo = await loadCanvasImage('/logo.png');
-      const logoSize = 720;
-      ctx.drawImage(logo, (IMAGE_WIDTH - logoSize) / 2, -20, logoSize, logoSize);
+      ctx.drawImage(logo, (IMAGE_WIDTH - logoSize) / 2, logoY, logoSize, logoSize);
     } catch {
       // The image remains usable if the logo is unavailable.
     }
     ctx.textAlign = 'center';
     ctx.fillStyle = LIME;
     ctx.font = '900 40px Arial, sans-serif';
-    ctx.fillText(title, IMAGE_WIDTH / 2, 720);
+    ctx.fillText(title, IMAGE_WIDTH / 2, titleY);
     fitCanvasText(ctx, playerName, 900, 72);
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(playerName, IMAGE_WIDTH / 2, 810);
+    ctx.fillText(playerName, IMAGE_WIDTH / 2, playerY);
     ctx.fillStyle = '#aeb6a8';
     ctx.font = '700 30px Arial, sans-serif';
-    ctx.fillText(subtitle, IMAGE_WIDTH / 2, 865);
+    ctx.fillText(subtitle, IMAGE_WIDTH / 2, subtitleY);
     return { canvas, ctx };
   }
 
@@ -401,7 +407,8 @@ export default function CheckInPage() {
   }
 
   function drawDayMatches(ctx, dateEntries, topY = 1490) {
-    const availableHeight = 290;
+    const totals = statsForEntries(dateEntries);
+    const availableHeight = 620;
     const headerHeight = 34;
     const rowHeight = Math.max(12, Math.min(40, Math.floor((availableHeight - headerHeight) / Math.max(1, dateEntries.length))));
     const fontSize = Math.max(9, Math.min(21, rowHeight - 7));
@@ -414,9 +421,9 @@ export default function CheckInPage() {
     ctx.textAlign = 'center';
     ctx.fillText('PARTIDA', columns.match, topY - 3);
     ctx.fillText('PLACAR', columns.score, topY - 3);
-    ctx.fillText('PONTOS', columns.points, topY - 3);
+    ctx.fillText(`PONTOS (${totals.points})`, columns.points, topY - 3);
     ctx.fillText('1 / 2 / 3', columns.baskets, topY - 3);
-    ctx.fillText('MIN.', columns.minutes, topY - 3);
+    ctx.fillText(`MINUTOS (${totals.minutes})`, columns.minutes, topY - 3);
 
     dateEntries.forEach((entry, index) => {
       const match = entry.matches;
@@ -451,12 +458,15 @@ export default function CheckInPage() {
     setGeneratingImage(true);
     try {
       const stats = statsForEntries(dateEntries);
-      const { canvas, ctx } = await prepareCanvas('MEU RACHÃO', formatDateBR(dateISO));
-      drawStats(ctx, stats, 920);
-      drawDayMatches(ctx, dateEntries, 1490);
-      ctx.fillStyle = LIME;
-      ctx.font = '900 28px Arial, sans-serif';
-      ctx.fillText('RACHÃO DOS CRIAS', IMAGE_WIDTH / 2, 1840);
+      const { canvas, ctx } = await prepareCanvas('MEU RACHÃO', formatDateBR(dateISO), {
+        logoSize: 360,
+        logoY: -10,
+        titleY: 370,
+        playerY: 455,
+        subtitleY: 510
+      });
+      drawStats(ctx, stats, 560);
+      drawDayMatches(ctx, dateEntries, 1130);
       setImageSrc(canvas.toDataURL('image/png'));
       setImageOpen(true);
     } catch (err) {
